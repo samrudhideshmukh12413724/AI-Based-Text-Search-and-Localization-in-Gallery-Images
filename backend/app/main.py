@@ -1677,14 +1677,32 @@ def search_images(
 
         fused_results.append(card_item)
 
-    # Sort by score first, then prioritize grounded visual evidence.
-    # This ensures a verified visual/multimodal match wins an exact-score text-only tie.
+    def _tie_break_prominence(item: dict) -> tuple[float, float]:
+        """Principled IR tie-breaker for equal relevance scores: term density and early prominence."""
+        text_low = (item.get("matched_text") or "").lower()
+        doc_tokens = re.findall(r"[a-zA-Z0-9\u0900-\u097F]+", text_low)
+        q_toks = [t for t in re.findall(r"[a-zA-Z0-9\u0900-\u097F]+", body.query.lower()) if t]
+        if not doc_tokens or not q_toks:
+            return (0.0, 0.0)
+        doc_len = len(doc_tokens)
+        hit_count = sum(1 for dt in doc_tokens if dt in q_toks)
+        density = hit_count / float(max(1, doc_len))
+        first_pos = doc_len
+        for idx_t, dt in enumerate(doc_tokens):
+            if dt in q_toks:
+                first_pos = idx_t
+                break
+        early_prominence = 1.0 / float(1 + first_pos)
+        return (round(density, 6), round(early_prominence, 6))
+
+    # Sort by score first, then modality trust, then principled IR term density & prominence.
     fused_results.sort(
         key=lambda x: (
             x.get("similarity_score", 0.0),
             1.0 if x.get("search_type") == "keyword"
             else (0.8 if x.get("search_type") == "multimodal"
-            else (0.5 if x.get("search_type") == "semantic" else 0.2))
+            else (0.5 if x.get("search_type") == "semantic" else 0.2)),
+            *_tie_break_prominence(x),
         ),
         reverse=True
     )
@@ -1816,7 +1834,7 @@ def search_visual_region(
 
     scoped_user_id = None if current_user.get("is_admin", False) else current_user.get("id")
     v_engine = get_visual_search_engine()
-    v_matches = v_engine.search(body.query, top_k=25, threshold=0.24)
+    v_matches = v_engine.search(body.query, top_k=25, threshold=0.24, user_id=scoped_user_id)
     formatted = []
     for doc in v_matches:
         img_id = doc["id"]

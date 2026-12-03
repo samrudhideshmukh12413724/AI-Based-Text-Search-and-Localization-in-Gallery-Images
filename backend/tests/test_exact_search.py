@@ -30,6 +30,12 @@ def test_compute_exact_score_compound_word():
     assert score2 == 1.0
 
 
+def test_compute_exact_score_multiword_collapsed_ocr():
+    """Multi-word phrase where OCR omitted spaces (e.g. 'Yash Lawns' -> 'YASHLAWNS') yields 1.0."""
+    score = compute_exact_score("Yash Lawns", "VENUE YASHLAWNS OCT 15", "ticket.jpg")
+    assert score == 1.0
+
+
 def test_compute_exact_score_inflections():
     """Inflections (e.g. payment -> paid, upi -> okaxis) should score 1.0."""
     score = compute_exact_score("payment", "Narhari paid rent via okaxis", "cred.jpg")

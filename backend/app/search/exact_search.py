@@ -107,6 +107,12 @@ def compute_exact_score(query: str, text: str, filename: str) -> float:
 
     doc_words_set = set(doc_words)
 
+    # Multi-word whitespace-dropped OCR recovery (e.g., "Yash Lawns" stored as "YASHLAWNS")
+    if len(q_words) >= 2:
+        concat_q = "".join(q_words)
+        if len(concat_q) >= 6 and concat_q in doc_words_set:
+            return 1.0
+
     word_scores = []
     for qw in q_words:
         related_stems = INFLECTION_MAP.get(qw, set())
