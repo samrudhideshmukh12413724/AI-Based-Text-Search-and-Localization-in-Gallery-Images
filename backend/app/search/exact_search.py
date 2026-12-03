@@ -37,14 +37,28 @@ INFLECTION_MAP: Dict[str, set[str]] = {
     "sha256": {"sha", "hash", "hosh"},
     "fee": {"fees", "tuition", "challan"},
     "fees": {"fee", "tuition", "challan"},
-    "kesariyo": {"kesari", "kesariy", "kesariyc", "kesario"},
-    "kesari": {"kesariyo", "kesariy", "kesariyc"},
-    "rang": {"ranga", "rangi"},
-    "yash": {"yashlawns"},
-    "lawns": {"yashlawns"},
-    "avneet": {"avneet"},
-    "kaur": {"kaur"},
 }
+
+
+def compute_subword_ngram_similarity(word1: str, word2: str, n_min: int = 2, n_max: int = 4) -> float:
+    """
+    Subword Character N-Gram Representation & Dice Similarity (Architecture 2).
+    Decomposes words into character n-grams with boundary markers to provide out-of-vocabulary
+    typo invariance and morphological robustness without hardcoded synonym lists:
+        Sim(w1, w2) = 2 * |G(w1) intersect G(w2)| / (|G(w1)| + |G(w2)|)
+    """
+    w1 = f"<{word1.lower()}>"
+    w2 = f"<{word2.lower()}>"
+
+    ngrams1 = {w1[i:i+n] for n in range(n_min, min(n_max + 1, len(w1) + 1)) for i in range(len(w1) - n + 1)}
+    ngrams2 = {w2[i:i+n] for n in range(n_min, min(n_max + 1, len(w2) + 1)) for i in range(len(w2) - n + 1)}
+
+    if not ngrams1 or not ngrams2:
+        return 0.0
+
+    intersection = len(ngrams1 & ngrams2)
+    dice_sim = (2.0 * intersection) / (len(ngrams1) + len(ngrams2))
+    return round(float(dice_sim), 4)
 
 
 def tokenize(text: str) -> List[str]:
@@ -128,6 +142,13 @@ def compute_exact_score(query: str, text: str, filename: str) -> float:
                     best = max(best, 0.90)
                     if best >= 0.95:
                         break
+                # Architecture 2: FastText-style Subword Character N-Gram Match
+                subword_sim = compute_subword_ngram_similarity(qw, dw)
+                if subword_sim >= 0.75:
+                    best = max(best, round(subword_sim, 3))
+                    if best >= 0.95:
+                        break
+
                 # Paper 2 Cross-Modal Normalized Levenshtein & OCR Glyph Confusion Similarity
                 from app.search.research_algorithms import compute_paper2_ocr_similarity
                 p2_sim = compute_paper2_ocr_similarity(qw, dw)
@@ -144,8 +165,8 @@ def compute_exact_score(query: str, text: str, filename: str) -> float:
 
 
 
-def exact_search(query: str, min_score: float = 0.65) -> List[Dict[str, Any]]:
-    """Executes exact lexical search across all stored images with cross-lingual Marathi/English expansion."""
+def exact_search(query: str, min_score: float = 0.65, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    """Executes exact lexical search scoped cleanly to user_id when provided."""
     import json
     cleaned = query.strip()
     if not cleaned:
@@ -154,7 +175,7 @@ def exact_search(query: str, min_score: float = 0.65) -> List[Dict[str, Any]]:
     from app.translation import get_query_expansions
     expanded_queries = get_query_expansions(cleaned)
 
-    all_rows = database.list_images()
+    all_rows = database.list_images(user_id=user_id)
     results = []
 
     for row in all_rows:

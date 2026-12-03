@@ -32,7 +32,24 @@ def _load_env():
 _load_env()
 
 # Configuration from Environment Variables
-SECRET_KEY = os.getenv("SECRET_KEY", "phase5-super-secret-jwt-key-ocr-image-search-2026-prod")
+import secrets as _secrets
+
+_INSECURE_DEFAULT_KEYS = {
+    "phase5-super-secret-jwt-key-ocr-image-search-2026-prod",
+    "doculens-enterprise-production-jwt-token-key-2026",
+    "changeme",
+    "secret",
+}
+_env_secret = os.getenv("SECRET_KEY", "").strip()
+_environment = os.getenv("ENVIRONMENT", "development").strip().lower()
+if not _env_secret or _env_secret in _INSECURE_DEFAULT_KEYS:
+    if _environment == "production":
+        raise RuntimeError("SECRET_KEY environment variable must be configured with a strong non-default secret in production.")
+    print("[AUTH WARNING] Using ephemeral per-process SECRET_KEY because SECRET_KEY is unset or insecure.", flush=True)
+    SECRET_KEY = _secrets.token_hex(32)
+else:
+    SECRET_KEY = _env_secret
+
 ALGORITHM = os.getenv("ALGORITHM", "HS256")
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "1440"))
 
@@ -42,6 +59,7 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
 class UserRegister(BaseModel):
     username: str
     password: str
+    # Retained as optional field solely to reject client privilege-escalation attempts explicitly
     is_admin: bool = False
 
 

@@ -114,3 +114,24 @@ def test_unauthenticated_security_and_privacy(client: TestClient):
     me_data = me_resp.json()
     assert me_data["is_admin"] is False, "Unauthenticated user must NOT have is_admin=True"
 
+    # 3. Privilege escalation via /auth/register is_admin=True MUST be rejected (403 Forbidden)
+    esc_resp = client.post(
+        "/auth/register",
+        json={"username": f"attacker_{uuid.uuid4().hex[:6]}", "password": "StrongPassword123!", "is_admin": True},
+    )
+    assert esc_resp.status_code == 403, f"Self-assigned admin registration was not blocked: {esc_resp.text}"
+
+    # 4. Unauthenticated / non-admin requests to /auth/users MUST be rejected (403 Forbidden)
+    users_anon = client.get("/auth/users")
+    assert users_anon.status_code == 403
+
+    uname = f"std_user_{uuid.uuid4().hex[:6]}"
+    client.post("/auth/register", json={"username": uname, "password": "StrongPassword123!", "is_admin": False})
+    std_tok = client.post("/auth/login", json={"username": uname, "password": "StrongPassword123!"}).json()["access_token"]
+    users_std = client.get("/auth/users", headers={"Authorization": f"Bearer {std_tok}"})
+    assert users_std.status_code == 403
+
+    # 5. Unauthenticated / cross-tenant media delivery must return 403/404
+    assert client.get("/images/1/file").status_code in (403, 404)
+    assert client.get("/images/1/thumbnail").status_code in (403, 404)
+

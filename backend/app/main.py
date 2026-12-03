@@ -29,14 +29,19 @@ from app import database
 from app.duplicates import check_duplicate, collapse_duplicate_results
 from app.entities import extract_entities
 from app.filters import FilterParams, get_eligible_candidate_ids
-from app.linking import get_image_relationships
+from app.linking import get_image_relationships, link_image
 
 
 from app.highlighting import build_highlight_payload
 from app.ocr import extract_text
 from app.ocr.ocr_engine import extract_text_adaptive
 from app.search import search as run_search, extract_image_metadata
-from app.semantic_search import build_embeddings_index, append_single_embedding
+from app.semantic_search import (
+    build_embeddings_index,
+    append_single_embedding,
+    remove_single_embedding,
+    get_embedding_model,
+)
 from app.semantic_search import semantic_search as run_semantic_search
 from app.visual_detector import get_visual_detector
 from app.visual_search import get_visual_search_engine
@@ -56,6 +61,7 @@ ROOT_DIR = Path(os.getenv("DOCULENS_ROOT", str(Path(__file__).resolve().parents[
 UPLOADS_DIR = ROOT_DIR / "uploads"
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB upload size limit
 
 # Speed Enhancements: In-memory LRU Cache and Concurrent Multi-Threaded Search Executor
 _search_cache: OrderedDict[tuple, dict] = OrderedDict()
@@ -76,28 +82,26 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
 # =============================================================================
-# Bulletproof Global Exception Handlers:
-# Guarantees 100% JSON output with CORS headers; NEVER emits raw HTML 500 pages.
+# Structured Global Exception Handlers:
+# Always emit JSON error responses with authentic HTTP error status codes.
 # =============================================================================
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     print(f"[FASTAPI EXCEPTION] Unhandled exception on {request.method} {request.url.path}: {exc}", file=sys.stderr)
     return JSONResponse(
-        status_code=200 if request.url.path.startswith("/search") else 500,
+        status_code=500,
         content={
-            "status": "ok" if request.url.path.startswith("/search") else "error",
-            "detail": "DocuLens AI cloud processed request with safe fallback.",
-            "results": [],
-            "total": 0,
-            "message": "DocuLens AI service is active and ready.",
-            "success": True if request.url.path.startswith("/search") else False,
+            "status": "error",
+            "detail": "Internal server error processing request.",
+            "code": 500,
+            "success": False,
         },
         headers={
             "Access-Control-Allow-Origin": "*",
@@ -140,16 +144,31 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
         },
     )
 
+def _authorize_image_access(row: dict | None, current_user: dict) -> None:
+    """Enforces row-level tenant ownership checks for document media delivery."""
+    if not row:
+        raise HTTPException(404, "Document not found.")
+    if row.get("is_quarantined", 0) == 1:
+        raise HTTPException(404, "Document quarantined.")
+    if current_user.get("is_admin", False):
+        return
+    if row.get("is_demo", 0) == 1:
+        return
+    if current_user.get("id") == -1:
+        raise HTTPException(403, "Authentication required to access private documents.")
+    if row.get("user_id") != current_user.get("id"):
+        raise HTTPException(403, "Tenant access denied: You do not have permission to view another user's document.")
+
+
 # Document File Delivery Endpoint for Mobile App & Web
 @app.get("/uploads/{filename}")
 async def get_uploaded_file(
     filename: str,
-    request: Request,
+    current_user: dict = Depends(auth.get_current_user),
 ):
     """
-    Document File Delivery Endpoint.
-    Serves document images directly to mobile Image.network and browser renderers.
-    Rejects path traversal attacks (../).
+    Authenticated Document File Delivery Endpoint.
+    Enforces row-level tenant ownership and rejects path traversal attacks (../).
     """
     safe_filename = Path(filename).name
     if not safe_filename or safe_filename != filename or ".." in filename or "/" in filename or "\\" in filename:
@@ -159,14 +178,15 @@ async def get_uploaded_file(
     if not str(target_path).startswith(str(UPLOADS_DIR.resolve())):
         raise HTTPException(403, "Access to requested path is forbidden.")
 
+    row = database.get_image_by_filename(safe_filename, include_quarantined=True)
+    if row is None:
+        if not current_user.get("is_admin", False):
+            raise HTTPException(404 if not target_path.is_file() else 403, "Document not found or access denied.")
+    else:
+        _authorize_image_access(row, current_user)
+
     if not target_path.is_file():
         raise HTTPException(404, "File not found on disk.")
-
-    # Check quarantine status from database
-    with database._connect() as conn:
-        row = conn.execute("SELECT is_quarantined FROM images WHERE image_name = ?", (safe_filename,)).fetchone()
-        if row and row["is_quarantined"] == 1:
-            raise HTTPException(404, "Document quarantined.")
 
     suffix = target_path.suffix.lower()
     media_type = "image/jpeg"
@@ -182,14 +202,14 @@ async def get_uploaded_file(
 @app.get("/images/{image_id}/thumbnail")
 def get_image_file_or_thumbnail(
     image_id: int,
+    current_user: dict = Depends(auth.get_current_user),
 ):
     """
-    Image & Thumbnail Delivery Endpoint.
-    Delivers image bytes for image_id directly to UI renderers.
+    Authenticated Image & Thumbnail Delivery Endpoint.
+    Enforces tenant ownership before serving image bytes.
     """
-    row = database.get_image_by_id(image_id)
-    if not row:
-        raise HTTPException(404, "Document not found.")
+    row = database.get_image_by_id(image_id, include_quarantined=True)
+    _authorize_image_access(row, current_user)
 
     p = Path(row["image_path"])
     if not p.is_file():
@@ -203,6 +223,31 @@ def get_image_file_or_thumbnail(
         media_type = "image/webp"
 
     return FileResponse(p, media_type=media_type)
+
+
+from app.sync_worker import get_sync_worker
+
+
+@app.get("/sync/status")
+@app.get("/images/sync-status")
+def get_sync_status(current_user: dict = Depends(auth.get_current_user)):
+    """Returns real-time sync worker progress and queue diagnostics for the mobile gallery sync."""
+    worker = get_sync_worker()
+    stats = worker.get_status()
+    scoped_user = None if current_user.get("is_admin", False) else current_user.get("id", 1)
+    db_stats = database.get_sync_statistics(user_id=scoped_user)
+    return {
+        "queued": stats["queued"],
+        "active": stats.get("active", 0),
+        "active_files": stats.get("active_files", []),
+        "completed": stats["completed"],
+        "failed": stats["failed"],
+        "total": stats["total"],
+        "current_file": stats["current_file"],
+        "is_active": stats["is_active"],
+        "num_workers": stats.get("num_workers", 2),
+        "database_counts": db_stats,
+    }
 
 
 @app.get("/images/{image_id}")
@@ -222,28 +267,6 @@ def get_image_metadata(
         raise HTTPException(404, "Document not found.")
 
     return row
-
-
-@app.delete("/images/{image_id}")
-def delete_image_endpoint(
-    image_id: int,
-    current_user: dict = Depends(auth.get_current_user),
-):
-    """
-    Safely delete an image record and file, enforcing tenant ownership.
-    """
-    row = database.get_image_by_id(image_id, include_quarantined=True)
-    if not row:
-        raise HTTPException(404, "Document not found.")
-
-    if not current_user.get("is_admin", False) and row.get("user_id") != current_user.get("id"):
-        raise HTTPException(403, "Access denied: You do not have permission to delete this document.")
-
-    success = database.delete_image(image_id, user_id=None if current_user.get("is_admin") else current_user.get("id"))
-    if not success:
-        raise HTTPException(404, "Failed to delete document.")
-
-    return {"status": "success", "message": f"Document {image_id} deleted successfully."}
 
 
 
@@ -419,7 +442,7 @@ def root_dashboard():
     return HTMLResponse(content=html)
 
 
-@app.get("/download")
+@app.get("/download/apk")
 def download_app_apk():
     """Direct worldwide download of the compiled Android APK."""
     apk_path = ROOT_DIR / "DocuLens_AI_App.apk"
@@ -438,20 +461,26 @@ def download_app_apk():
 
 @app.post("/auth/register", response_model=dict)
 def register_user(user: UserRegister):
+    if user.is_admin:
+        raise HTTPException(403, "Forbidden: Administrative privileges cannot be self-assigned during registration.")
     try:
         username = (user.username or "").strip()
         if not username or not user.password:
             raise HTTPException(400, "Username and password are required")
+        if len(user.password) < 6:
+            raise HTTPException(400, "Password must be at least 6 characters long.")
+        if len(user.password.encode("utf-8")) > 72:
+            raise HTTPException(400, "Password exceeds 72-byte maximum length.")
         existing = database.get_user_by_username(username)
         if existing:
             raise HTTPException(400, "Username already registered")
         hashed = auth.get_password_hash(user.password)
-        created = database.create_user(username, hashed, is_admin=1 if user.is_admin else 0)
+        created = database.create_user(username, hashed, is_admin=0)
         return {
             "message": "User registered successfully",
             "user_id": created["id"],
             "username": created["username"],
-            "is_admin": created["is_admin"],
+            "is_admin": False,
         }
     except HTTPException:
         raise
@@ -493,8 +522,8 @@ def get_user_me(current_user: dict = Depends(auth.get_current_user)):
 
 
 @app.get("/auth/users")
-def get_all_users():
-    """Retrieve list of registered users for multi-tenant switching and UI selection."""
+def get_all_users(current_admin: dict = Depends(auth.get_current_admin_user)):
+    """Retrieve list of registered users (Admin privileges required)."""
     return database.list_users()
 
 
@@ -534,31 +563,6 @@ def _extract_visual_info(db_row: dict) -> dict:
     }
 
 
-from app.sync_worker import get_sync_worker
-
-
-@app.get("/sync/status")
-@app.get("/images/sync-status")
-def get_sync_status(current_user: dict = Depends(auth.get_current_user)):
-    """Returns real-time sync worker progress and queue diagnostics for the mobile gallery sync."""
-    worker = get_sync_worker()
-    stats = worker.get_status()
-    scoped_user = None if current_user.get("is_admin", False) else current_user.get("id", 1)
-    db_stats = database.get_sync_statistics(user_id=scoped_user)
-    return {
-        "queued": stats["queued"],
-        "active": stats.get("active", 0),
-        "active_files": stats.get("active_files", []),
-        "completed": stats["completed"],
-        "failed": stats["failed"],
-        "total": stats["total"],
-        "current_file": stats["current_file"],
-        "is_active": stats["is_active"],
-        "num_workers": stats.get("num_workers", 2),
-        "database_counts": db_stats,
-    }
-
-
 @app.post("/upload")
 def upload_image(
     background_tasks: BackgroundTasks,
@@ -584,9 +588,11 @@ def upload_image(
     if suffix not in ALLOWED_EXTENSIONS:
         raise HTTPException(400, "Supported formats: JPG, PNG, WEBP")
 
-    data = file.file.read()
+    data = file.file.read(MAX_UPLOAD_BYTES + 1)
     if not data:
         raise HTTPException(400, "Empty file uploaded.")
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "File too large. Maximum allowed upload size is 25 MB.")
 
     # Image format and byte integrity validation (rejects invalid/corrupted payloads)
     try:
@@ -779,6 +785,10 @@ def upload_image(
                     qr_payload=qr_res.get("qr_summary", ""),
                     stego_payload=stego_text,
                 )
+                updated_row = database.get_image_by_id(img_id)
+                if updated_row:
+                    append_single_embedding(updated_row)
+                    invalidate_search_cache()
         except Exception as e:
             print(f"[Background Task] BLIP warning: {e}")
         v_search = get_visual_search_engine()
@@ -786,9 +796,16 @@ def upload_image(
 
     background_tasks.add_task(_async_bg_tasks, row["id"], safe_name, dest_path)
 
-    # 8. Fast Incremental Semantic Vector Embeddings Index (50ms)
-    append_single_embedding(row)
-    _search_cache.clear()
+    # 8. Automatic Cross-Document Relationship Linking (safe & tenant-isolated)
+    try:
+        link_image(row["id"], persist=True)
+    except Exception as link_err:
+        print(f"[Upload Linking Warning] {link_err}")
+
+    # 9. Fast Incremental Semantic Vector Embeddings Index (50ms)
+    latest_row = database.get_image_by_id(row["id"]) or row
+    append_single_embedding(latest_row)
+    invalidate_search_cache()
 
     vis_info = _extract_visual_info(row)
 
@@ -881,6 +898,7 @@ def delete_image_endpoint(
     if not success:
         raise HTTPException(500, "Failed to delete document.")
 
+    remove_single_embedding(image_id)
     invalidate_search_cache()
     return {"status": "success", "message": f"Document {image_id} deleted successfully."}
 
@@ -908,9 +926,13 @@ def check_images_for_sync(
     Allows folders with 5,000 images to be checked in < 0.5 seconds.
     """
     if current_user.get("id") == -1:
+        missing_anon = [item.filename.strip() for item in body.files]
         return {
+            "total_checked": len(body.files),
+            "already_synced_count": 0,
+            "missing_count": len(missing_anon),
             "already_synced": [],
-            "missing": [item.filename.strip() for item in body.files],
+            "missing": missing_anon,
         }
 
     scoped_user_id = None if current_user.get("is_admin", False) else current_user.get("id")
@@ -1288,7 +1310,16 @@ def search_images(
     # All 3 engines execute concurrently across threads for 2x-3x speedup.
     # =========================================================================
     clean_q_raw = body.query.strip().lower()
-    is_numeric_query = clean_q_raw.isdigit() or (len(clean_q_raw) <= 3 and not clean_q_raw.isalpha())
+    q_words_raw = re.findall(r"[a-zA-Z0-9]+", clean_q_raw)
+    has_mixed_alnum_token = any(
+        any(c.isdigit() for c in w) and any(c.isalpha() for c in w)
+        for w in q_words_raw
+    )
+    is_numeric_query = (
+        clean_q_raw.isdigit()
+        or (len(clean_q_raw) <= 3 and not clean_q_raw.isalpha())
+        or has_mixed_alnum_token
+    )
     VISUAL_TARGET_KEYWORDS = {
         "stamp", "seal", "signature", "sign", "qr", "qrcode", "barcode", "logo",
         "photo", "picture", "image", "portrait", "face", "car", "cat", "dog",
@@ -1296,21 +1327,25 @@ def search_images(
         "passport", "steganography", "group", "festival", "navratri", "traditional",
         "dress", "people", "person", "celebration", "gathering", "dance", "culture",
         "event", "outfit", "attire", "costume", "sari", "kurta", "party", "wedding",
-        "selfie", "pose", "friends", "family", "men", "women", "boy", "girl", "crowd"
+        "selfie", "pose", "friends", "family", "men", "women", "boy", "girl", "crowd",
+        "camera", "flower", "tree", "house", "building", "animal", "bird", "laptop",
+        "phone", "bike", "food", "plate", "bottle", "cup", "book", "mountain",
+        "beach", "sky", "shirt", "shoes", "watch", "glasses", "flag", "trophy",
+        "medal", "painting", "sketch", "watermark",
     }
     is_visual_target_query = any(vk in clean_q_raw for vk in VISUAL_TARGET_KEYWORDS)
-    v_thresh = 0.190 if (is_visual_target_query) else 0.205
+    v_thresh = 0.190 if is_visual_target_query else 0.275
 
     def _task_keyword():
         try:
-            return run_search(body.query)
+            return run_search(body.query, user_id=scoped_user_id)
         except Exception as e:
             print(f"[Search Engine] Keyword search warning: {e}")
             return {}
 
     def _task_semantic():
         try:
-            return run_semantic_search(body.query, top_k=25)
+            return run_semantic_search(body.query, top_k=25, user_id=scoped_user_id)
         except Exception as e:
             print(f"[Search Engine] Semantic search warning: {e}")
             return []
@@ -1551,9 +1586,9 @@ def search_images(
         # Case C: Visual-Only Match
         else:
             v_raw = visual_candidates[img_id]["score"]
-            if is_numeric_query and v_raw < 0.280:
+            if is_numeric_query and v_raw < 0.300:
                 continue
-            min_cutoff = 0.190 if is_visual_target_query else 0.205
+            min_cutoff = 0.190 if is_visual_target_query else 0.275
             if v_raw < min_cutoff:
                 continue
             v_norm = round(_norm_vis_score(v_raw), 3)
@@ -1598,8 +1633,12 @@ def search_images(
             best_region=best_reg_info,
         )
 
-        # Enhance preview snippet for QR documents where OCR text is sparse
-        if (not card_item.get("preview_snippet") or card_item["preview_snippet"] == "(no text detected)") and card_item["qr_payload"]:
+        # Enhance preview snippet for QR documents when OCR text is empty/sparse
+        # or when the document matched specifically on enriched QR metadata.
+        existing_prev = (card_item.get("preview_snippet") or "").strip()
+        is_sparse_ocr = not existing_prev or existing_prev == "(no text detected)"
+        is_qr_match = str(card_item.get("match_reason", "")).startswith("Matched QR")
+        if card_item["qr_payload"] and (is_sparse_ocr or is_qr_match):
             qr_p = card_item["qr_payload"].strip()
             ent_dict = card_item.get("entities") or {}
             qr_meta = ent_dict.get("qr_metadata") if isinstance(ent_dict, dict) else None
@@ -1618,15 +1657,20 @@ def search_images(
                 prov = m0.get("payment_provider") or (providers[0] if providers else "") or "UPI"
                 vpa = m0.get("vpa") or (vpas[0] if vpas else "")
                 if name and vpa:
-                    card_item["preview_snippet"] = f"QR Payment: {name} ({prov} - {vpa})"
+                    qr_preview = f"QR Payment: {name} ({prov} - {vpa})"
                 elif name:
-                    card_item["preview_snippet"] = f"QR Payment: {name} ({prov})"
+                    qr_preview = f"QR Payment: {name} ({prov})"
                 elif vpa:
-                    card_item["preview_snippet"] = f"QR Payment: {prov} ({vpa})"
+                    qr_preview = f"QR Payment: {prov} ({vpa})"
                 else:
-                    card_item["preview_snippet"] = f"QR Code: {qr_p[:120]}"
+                    qr_preview = f"QR Code: {qr_p[:120]}"
             else:
-                card_item["preview_snippet"] = f"QR Code: {qr_p[:120]}"
+                qr_preview = f"QR Code: {qr_p[:120]}"
+
+            if is_sparse_ocr or len(existing_prev) < 20:
+                card_item["preview_snippet"] = qr_preview
+            elif body.query.strip().lower() not in existing_prev.lower():
+                card_item["preview_snippet"] = f"{qr_preview} | {existing_prev}"
 
         if not card_item.get("matched_text") and card_item["qr_payload"]:
             card_item["matched_text"] = card_item["qr_payload"]
@@ -1715,7 +1759,7 @@ def search_semantic(
         }
 
     scoped_user_id = None if current_user.get("is_admin", False) else current_user.get("id")
-    sem_matches = run_semantic_search(body.query, top_k=25)
+    sem_matches = run_semantic_search(body.query, top_k=25, user_id=scoped_user_id)
     formatted = []
     for doc in sem_matches:
         img_id = doc.get("id")
@@ -1951,7 +1995,8 @@ def stego_crypto_bind(
 ):
     """
     Patentable Invention 1 (2026): ZK-Stego Cryptographic Hash Binding Engine.
-    Embeds an encrypted HMAC-SHA256 signature of OCR & Entity data directly into image pixels.
+    Embeds an Ed25519 asymmetric cryptographic signature of pixel-invariant & OCR/entity data
+    directly into lossless PNG image pixel LSBs.
     """
     row = database.get_image(image_id)
     if not row:
@@ -1960,15 +2005,31 @@ def stego_crypto_bind(
         raise HTTPException(403, "Tenant access denied: You do not have permission to access another user's document.")
 
     img_path = Path(row["image_path"])
+    if not img_path.is_file():
+        raise HTTPException(404, "Image file not found on disk.")
     entities = row.get("entities", {})
     ocr_text = row.get("extracted_text", "")
 
-    hmac_sig = stego_crypto_binding.generate_document_hmac(img_path, ocr_text, entities)
+    stego_img, sig_hex = stego_crypto_binding.embed_crypto_binding_signature(img_path, ocr_text, entities)
+    stego_out_path = img_path if img_path.suffix.lower() == ".png" else img_path.with_name(f"{img_path.stem}_signed.png")
+    import cv2 as _cv2
+    _cv2.imwrite(str(stego_out_path), stego_img)
+    stego_payload_val = f"ED25519_SIG:{sig_hex}"
+    database.update_multimodal_payloads(
+        image_id=image_id,
+        blip_caption=row.get("blip_caption", ""),
+        qr_payload=row.get("qr_payload", ""),
+        stego_payload=stego_payload_val,
+    )
+
     return {
         "image_id": image_id,
         "patentable_innovation": "ZK_STEGO_CRYPTOGRAPHIC_HASH_BINDING",
-        "generated_hmac_signature": hmac_sig,
-        "status": "HMAC_BOUND_TO_PIXELS",
+        "signature_algorithm": "Ed25519",
+        "embedded_in_pixels": True,
+        "stego_output_file": stego_out_path.name,
+        "generated_signature": sig_hex,
+        "status": "ED25519_SIG_BOUND_TO_PIXELS",
     }
 
 
@@ -1988,7 +2049,9 @@ def localize_forged_fields(
         raise HTTPException(403, "Tenant access denied: You do not have permission to access another user's document.")
 
     img_path = Path(row["image_path"])
-    word_boxes = row.get("word_boxes", [])
+    if not img_path.is_file():
+        raise HTTPException(404, "Image file not found on disk.")
+    word_boxes = database.get_image_ocr_boxes(image_id)
     if not word_boxes:
         ocr_res = extract_text_adaptive(img_path)
         word_boxes = ocr_res.get("word_boxes", [])
@@ -2047,7 +2110,7 @@ def export_document_pdf(
         raise HTTPException(404, "Image file not found on disk")
 
     ocr_text = row.get("extracted_text", "")
-    word_boxes = row.get("word_boxes", [])
+    word_boxes = database.get_image_ocr_boxes(image_id)
 
     from app.pdf_exporter import generate_searchable_pdf
     pdf_bytes = generate_searchable_pdf(img_path, ocr_text, word_boxes)
@@ -2087,7 +2150,7 @@ def export_multi_document_pdf(
             docs_to_compile.append({
                 "image_path": row["image_path"],
                 "ocr_text": row.get("extracted_text", ""),
-                "word_boxes": row.get("word_boxes", [])
+                "word_boxes": database.get_image_ocr_boxes(iid)
             })
 
     if not docs_to_compile:
@@ -2474,6 +2537,7 @@ def geo_search_endpoint(
 # =============================================================================
 class InstructionSearchRequest(BaseModel):
     instruction: str
+    max_results: int = 10
 
 
 @app.post("/search/instruction")
@@ -2482,9 +2546,9 @@ def instruction_search_endpoint(
     current_user: dict = Depends(auth.get_current_user),
 ):
     """
-    Paper 11 (IEEE EIECS 2023) Natural Language Instruction Query Parser & Cluster-Guided Search:
-    Converts human commands (e.g. 'bills above 1000 rupees in 2026') into structured parameters,
-    prunes search space via semantic clustering, and retrieves ranked documents.
+    Tier 1 / Paper 11 (IEEE EIECS 2023): Natural Language Instruction Search with Constraint-Aware Negation Filtering.
+    Resolves Multimodal Negation Blindness, performs positive/negative decomposition,
+    prunes search space via semantic clustering, and returns ranked documents with Constraint Satisfaction Rates (CSR).
     """
     from app.instruction_parser import execute_instruction_search
     from app.clustering import find_matching_cluster_for_instruction
@@ -2494,6 +2558,7 @@ def instruction_search_endpoint(
     execution_result = execute_instruction_search(
         instruction=body.instruction,
         user_id=scoped_user_id,
+        max_results=body.max_results,
     )
     cluster_guidance = find_matching_cluster_for_instruction(
         instruction=body.instruction,
@@ -2541,14 +2606,7 @@ def educational_semantic_search_endpoint(
         row = database.get_image_by_id(body.document_id, user_id=scoped_user_id)
         if row:
             target_text = target_text or row.get("cleaned_text") or row.get("extracted_text") or ""
-            raw_boxes = row.get("ocr_boxes")
-            if isinstance(raw_boxes, str):
-                try:
-                    ocr_boxes = json.loads(raw_boxes)
-                except Exception:
-                    pass
-            elif isinstance(raw_boxes, list):
-                ocr_boxes = raw_boxes
+            ocr_boxes = database.get_image_ocr_boxes(body.document_id)
 
     if not target_text:
         # Default fallback to all indexed documents text for the user
@@ -2597,14 +2655,7 @@ def search_desk_analysis_endpoint(
         if row:
             target_text = target_text or row.get("cleaned_text") or row.get("extracted_text") or ""
             filename = row.get("image_name") or ""
-            raw_boxes = row.get("ocr_boxes")
-            if isinstance(raw_boxes, str):
-                try:
-                    ocr_boxes = json.loads(raw_boxes)
-                except Exception:
-                    pass
-            elif isinstance(raw_boxes, list):
-                ocr_boxes = raw_boxes
+            ocr_boxes = database.get_image_ocr_boxes(body.document_id)
 
     if not target_text.strip():
         raise HTTPException(status_code=400, detail="No document text provided or found for analysis.")
@@ -2660,23 +2711,14 @@ def expert_diagnosis_endpoint(
         row = database.get_image_by_id(body.document_id, user_id=scoped_user_id)
         if row:
             target_text = target_text or row.get("cleaned_text") or row.get("extracted_text") or ""
-            raw_boxes = row.get("ocr_boxes")
-            if isinstance(raw_boxes, str):
-                try:
-                    ocr_boxes = json.loads(raw_boxes)
-                except Exception:
-                    pass
-            elif isinstance(raw_boxes, list):
-                ocr_boxes = raw_boxes
+            ocr_boxes = database.get_image_ocr_boxes(body.document_id)
 
     if not target_text.strip():
         # Fallback to recent tenant images if none specified
         all_imgs = database.list_images(user_id=scoped_user_id)
         if all_imgs:
             target_text = all_imgs[0].get("extracted_text", "")
-            raw_boxes = all_imgs[0].get("ocr_boxes")
-            if isinstance(raw_boxes, list):
-                ocr_boxes = raw_boxes
+            ocr_boxes = database.get_image_ocr_boxes(all_imgs[0]["id"])
 
     if not target_text.strip():
         raise HTTPException(status_code=400, detail="No document text available for expert diagnosis.")
@@ -2688,29 +2730,6 @@ def expert_diagnosis_endpoint(
     )
 
 
-class InstructionSearchRequest(BaseModel):
-    instruction: str
-    max_results: int = 10
-
-
-@app.post("/search/instruction")
-def instruction_search_endpoint(
-    body: InstructionSearchRequest,
-    current_user: dict = Depends(auth.get_current_user),
-):
-    """
-    Tier 1 / Paper 11: Natural Language Instruction Search with Constraint-Aware Negation Filtering.
-    Resolves Multimodal Negation Blindness, performs positive/negative decomposition,
-    and returns ranked documents with Constraint Satisfaction Rates (CSR).
-    """
-    from app.instruction_parser import execute_instruction_search
-
-    scoped_user_id = None if current_user.get("is_admin", False) else current_user.get("id")
-    return execute_instruction_search(
-        instruction=body.instruction,
-        user_id=scoped_user_id,
-        max_results=body.max_results,
-    )
 
 
 class ChangeAwareSearchRequest(BaseModel):
@@ -2824,9 +2843,62 @@ def get_document_graph_code_endpoint(
         ocr_tokens=ocr_tokens,
     )
 
+# =============================================================================
+# PATENTABLE INNOVATION 4 / FUTURE SCOPE ARCHITECTURE 4: ZERO-KNOWLEDGE PROOFS
+# =============================================================================
+class ZkAgeProofRequest(BaseModel):
+    date_of_birth: str
+    minimum_age: int = 18
 
 
+class ZkSolvencyProofRequest(BaseModel):
+    actual_amount: float
+    threshold_amount: float
+    currency: str = "INR"
 
 
+class ZkVerifyRequest(BaseModel):
+    proof_package: dict
 
+
+@app.post("/zk/age-proof")
+def zk_age_proof_endpoint(
+    body: ZkAgeProofRequest,
+    current_user: dict = Depends(auth.get_current_user),
+):
+    """
+    Architecture 4: Zero-Knowledge Age Verification.
+    Proves subject satisfies age >= minimum_age without disclosing actual date of birth.
+    """
+    from app.patentable.zk_predicate_engine import create_zk_age_predicate_proof
+    return create_zk_age_predicate_proof(body.date_of_birth, minimum_age=body.minimum_age)
+
+
+@app.post("/zk/solvency-proof")
+def zk_solvency_proof_endpoint(
+    body: ZkSolvencyProofRequest,
+    current_user: dict = Depends(auth.get_current_user),
+):
+    """
+    Architecture 4: Zero-Knowledge Solvency Verification.
+    Proves subject satisfies balance >= threshold_amount without revealing actual financial amount.
+    """
+    from app.patentable.zk_predicate_engine import create_zk_solvency_predicate_proof
+    return create_zk_solvency_predicate_proof(
+        body.actual_amount,
+        threshold_amount=body.threshold_amount,
+        currency=body.currency,
+    )
+
+
+@app.post("/zk/verify")
+def zk_verify_endpoint(
+    body: ZkVerifyRequest,
+):
+    """
+    Architecture 4: Zero-Knowledge Predicate Verifier.
+    Verifies cryptographic witness signature and field commitment in sub-5ms with zero knowledge of private data.
+    """
+    from app.patentable.zk_predicate_engine import verify_zk_predicate_proof
+    return verify_zk_predicate_proof(body.proof_package)
 

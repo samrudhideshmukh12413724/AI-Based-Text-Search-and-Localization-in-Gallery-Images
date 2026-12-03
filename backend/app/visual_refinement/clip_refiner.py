@@ -123,8 +123,11 @@ class VisualRefiner:
         Computes cosine similarity between normalized query vector and stored visual regions.
         Accelerated using cached BLAS matrix multiplication (0.5ms response time).
         """
-        cached_regs = getattr(self, "_cached_region_records", None)
-        if cached_regs is None or len(cached_regs) != len(regions):
+        region_signature = tuple(
+            (r.get("id"), r.get("image_id"), r.get("user_id")) for r in regions
+        )
+        cached_sig = getattr(self, "_cached_region_signature", None)
+        if cached_sig != region_signature:
             blobs = []
             valid_regions = []
             for r in regions:
@@ -143,14 +146,45 @@ class VisualRefiner:
             else:
                 self._cached_region_matrix = np.empty((0, 512), dtype=np.float32)
                 self._cached_region_records = []
+            self._cached_region_signature = region_signature
+            # Force FAISS index rebuild whenever underlying tenant/region signature changes
+            self._cached_faiss_index = None
+            self._cached_faiss_signature = None
 
         mat = self._cached_region_matrix
         valid_regs = self._cached_region_records
         if len(mat) == 0:
             return {}
 
-        # Vectorized BLAS matrix-vector dot product (0.5ms)
-        sims = np.dot(mat, query_vec.T).squeeze(-1)
+        # FAISS IndexFlatIP(512) Accelerated MIPS Vector Retrieval
+        cached_faiss = getattr(self, "_cached_faiss_index", None)
+        cached_faiss_sig = getattr(self, "_cached_faiss_signature", None)
+        if (cached_faiss is None or cached_faiss.ntotal != len(mat) or cached_faiss_sig != region_signature) and len(mat) > 0:
+            try:
+                import faiss
+                norm_mat = mat.copy()
+                faiss.normalize_L2(norm_mat)
+                idx_faiss = faiss.IndexFlatIP(512)
+                idx_faiss.add(norm_mat)
+                self._cached_faiss_index = idx_faiss
+                self._cached_faiss_signature = region_signature
+            except Exception:
+                self._cached_faiss_index = None
+                self._cached_faiss_signature = None
+
+        if getattr(self, "_cached_faiss_index", None) is not None:
+            try:
+                import faiss
+                q_norm = query_vec.copy()
+                faiss.normalize_L2(q_norm)
+                D, I = self._cached_faiss_index.search(q_norm, len(mat))
+                sims = np.zeros(len(mat), dtype=np.float32)
+                sims[I[0]] = D[0]
+            except Exception:
+                sims = np.dot(mat, query_vec.T).squeeze(-1)
+        else:
+            sims = np.dot(mat, query_vec.T).squeeze(-1)
+
         valid_indices = np.where(sims >= threshold)[0]
 
         doc_patches: Dict[int, List[Tuple[float, Dict[str, Any]]]] = {}

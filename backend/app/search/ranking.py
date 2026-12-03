@@ -4,12 +4,12 @@ Combines Exact Lexical Search with Typo-Tolerant Fuzzy Search and
 OCR Confidence Weighting, providing a single consolidated text search API.
 """
 
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from app.search.exact_search import exact_search
 from app.search.fuzzy_search import fuzzy_search
 
 
-def unified_text_search(query: str, min_score: float = 0.65) -> Dict[str, Any]:
+def unified_text_search(query: str, min_score: float = 0.65, user_id: Optional[int] = None) -> Dict[str, Any]:
     """
     Consolidated text search orchestrator.
     1. Runs exact lexical search.
@@ -20,9 +20,9 @@ def unified_text_search(query: str, min_score: float = 0.65) -> Dict[str, Any]:
     if not cleaned:
         return {"query": query, "count": 0, "results": []}
 
-    exact_results = exact_search(cleaned, min_score=min_score)
+    exact_results = exact_search(cleaned, min_score=min_score, user_id=user_id)
     # Only run expensive Damerau-Levenshtein fuzzy scan if exact lexical matches are sparse (< 3)
-    fuzzy_results = fuzzy_search(cleaned, min_score=min_score) if len(exact_results) < 3 else []
+    fuzzy_results = fuzzy_search(cleaned, min_score=min_score, user_id=user_id) if len(exact_results) < 3 else []
 
     merged: Dict[int, Dict[str, Any]] = {}
 

@@ -7,7 +7,7 @@ and SequenceMatcher ratio to recover OCR misspellings (e.g. 'SCHOLARSHP',
 
 import difflib
 import functools
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Any, Tuple, Optional
 from app import database
 from app.search.exact_search import tokenize, STOPWORDS
 
@@ -128,15 +128,15 @@ def compute_fuzzy_score(query: str, text: str, filename: str) -> float:
     return sum(token_scores) / len(token_scores)
 
 
-def fuzzy_search(query: str, min_score: float = 0.65) -> List[Dict[str, Any]]:
+def fuzzy_search(query: str, min_score: float = 0.65, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
     """
-    Searches all stored images for approximate/fuzzy matches to the query.
+    Searches tenant-scoped stored images for approximate/fuzzy matches to the query.
     """
     cleaned = query.strip()
     if not cleaned:
         return []
 
-    all_rows = database.list_images()
+    all_rows = database.list_images(user_id=user_id)
     results = []
 
     import json

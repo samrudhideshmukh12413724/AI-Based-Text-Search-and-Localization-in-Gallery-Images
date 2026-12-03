@@ -151,16 +151,21 @@ class SyncWorkerManager:
                     self._active_jobs[job.image_id] = job.safe_name
 
                 database.update_image_indexing_status(job.image_id, "indexing")
+                failed = False
                 try:
                     self._process_single_job(job)
                 except Exception as proc_err:
-                    print(f"[SyncWorker Partial Warning] {proc_err}")
+                    failed = True
+                    print(f"[SyncWorker Error] Job {job.image_id} ({job.safe_name}) failed: {proc_err}")
                     traceback.print_exc()
                 finally:
                     with self._lock:
-                        self._total_completed += 1
+                        if failed:
+                            self._total_failed += 1
+                        else:
+                            self._total_completed += 1
                         self._active_jobs.pop(job.image_id, None)
-                    database.update_image_indexing_status(job.image_id, "completed")
+                    database.update_image_indexing_status(job.image_id, "failed" if failed else "completed")
 
                 # Invalidate search cache so newly completed document is searchable immediately
                 try:
@@ -268,12 +273,7 @@ class SyncWorkerManager:
             duplicate_match_type=dupe_match_type,
         )
 
-        # 9. Incremental Semantic NLP Embedding (immediately searchable!)
-        row = database.get_image_by_id(job.image_id)
-        if row:
-            append_single_embedding(row)
-
-        # 10. Background Visual Region Indexing & BLIP Caption
+        # 9. BLIP Caption & Visual Region Indexing (runs before semantic index finalization)
         try:
             cap = generate_caption(dest_path)
             if cap:
@@ -291,6 +291,19 @@ class SyncWorkerManager:
             v_search.index_document(job.image_id, job.safe_name, str(dest_path))
         except Exception as e:
             print(f"[SyncWorker Visual Indexing Note] {e}")
+
+        # 10. Automatic Cross-Document Relationship Linking (safe & tenant-isolated)
+        try:
+            from app.linking import link_image
+            link_image(job.image_id, persist=True)
+        except Exception as link_err:
+            print(f"[SyncWorker Linking Note] {link_err}")
+
+        # 11. Mark completed and finalize Incremental Semantic Vector Embedding
+        database.update_image_indexing_status(job.image_id, "completed")
+        row = database.get_image_by_id(job.image_id)
+        if row:
+            append_single_embedding(row)
 
 
 # Singleton instance

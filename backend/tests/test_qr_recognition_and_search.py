@@ -184,11 +184,13 @@ def test_e2e_papu_kumar_chaat_wala_search_and_localization(client: TestClient):
     """
     payload = "upi://pay?pa=papukumar@ybl&pn=Papu%20Kumar%20Chaat%20Wala&mc=5411"
     img_bytes = _create_qr_image(payload)
+    guest_headers = {"X-Guest-Session-ID": f"qr_papu_{uuid.uuid4().hex[:8]}"}
 
     # 1. Upload synchronously to index
     fn = f"test_qr_papu_{uuid.uuid4().hex[:6]}.png"
     upload_resp = client.post(
         "/upload",
+        headers=guest_headers,
         files={"file": (fn, img_bytes, "image/png")},
     )
     assert upload_resp.status_code == 200, upload_resp.text
@@ -197,7 +199,7 @@ def test_e2e_papu_kumar_chaat_wala_search_and_localization(client: TestClient):
     assert "Papu Kumar Chaat Wala" in uploaded_doc.get("qr_payload", "")
 
     # 2. Search exact name: 'Papu Kumar Chaat Wala'
-    resp_exact = client.post("/search", json={"query": "Papu Kumar Chaat Wala"})
+    resp_exact = client.post("/search", headers=guest_headers, json={"query": "Papu Kumar Chaat Wala"})
     assert resp_exact.status_code == 200
     exact_data = resp_exact.json()
     assert exact_data["count"] > 0
@@ -220,7 +222,7 @@ def test_e2e_papu_kumar_chaat_wala_search_and_localization(client: TestClient):
     assert "normalized_bbox" in qr_obj
 
     # 3. Search partial name 1: 'Papu Kumar'
-    resp_part1 = client.post("/search", json={"query": "Papu Kumar"})
+    resp_part1 = client.post("/search", headers=guest_headers, json={"query": "Papu Kumar"})
     assert resp_part1.status_code == 200
     part1_data = resp_part1.json()
     matched_part1 = _find_doc(part1_data["results"], doc_id)
@@ -228,7 +230,7 @@ def test_e2e_papu_kumar_chaat_wala_search_and_localization(client: TestClient):
     assert "Papu Kumar Chaat Wala" in matched_part1["match_reason"]
 
     # 4. Search partial name 2: 'Chaat Wala'
-    resp_part2 = client.post("/search", json={"query": "Chaat Wala"})
+    resp_part2 = client.post("/search", headers=guest_headers, json={"query": "Chaat Wala"})
     assert resp_part2.status_code == 200
     part2_data = resp_part2.json()
     matched_part2 = _find_doc(part2_data["results"], doc_id)
@@ -236,15 +238,15 @@ def test_e2e_papu_kumar_chaat_wala_search_and_localization(client: TestClient):
     assert "Papu Kumar Chaat Wala" in matched_part2["match_reason"]
 
     # 5. Search payment provider: 'PhonePe'
-    resp_prov = client.post("/search", json={"query": "PhonePe"})
+    resp_prov = client.post("/search", headers=guest_headers, json={"query": "PhonePe"})
     assert resp_prov.status_code == 200
     prov_data = resp_prov.json()
     matched_prov = _find_doc(prov_data["results"], doc_id)
     assert matched_prov is not None, "Document not found by provider 'PhonePe'!"
     assert "PhonePe" in matched_prov["match_reason"]
 
-    # 6. Verify original image integrity via /uploads
-    img_resp = client.get(f"/uploads/{matched_exact['image_name']}")
+    # 6. Verify original image integrity via authenticated /uploads
+    img_resp = client.get(f"/uploads/{matched_exact['image_name']}", headers=guest_headers)
     assert img_resp.status_code == 200
     assert len(img_resp.content) > 0
 
@@ -258,13 +260,14 @@ def test_e2e_friend_payee_xyz_search(client: TestClient):
     """
     payload = "upi://pay?pa=xyzpayee@ybl&pn=XYZ&cu=INR"
     img_bytes = _create_qr_image(payload)
+    guest_headers = {"X-Guest-Session-ID": f"qr_xyz_{uuid.uuid4().hex[:8]}"}
 
     fn = f"test_qr_xyz_{uuid.uuid4().hex[:6]}.png"
-    upload_resp = client.post("/upload", files={"file": (fn, img_bytes, "image/png")})
+    upload_resp = client.post("/upload", headers=guest_headers, files={"file": (fn, img_bytes, "image/png")})
     assert upload_resp.status_code == 200
     doc_id = upload_resp.json()["id"]
 
-    resp_xyz = client.post("/search", json={"query": "XYZ"})
+    resp_xyz = client.post("/search", headers=guest_headers, json={"query": "XYZ"})
     assert resp_xyz.status_code == 200
     xyz_data = resp_xyz.json()
     matched = _find_doc(xyz_data["results"], doc_id)
@@ -279,14 +282,15 @@ def test_e2e_strict_non_hallucination_on_identifier_only(client: TestClient):
     """
     payload = "upi://pay?pa=shop99unique@ybl"
     img_bytes = _create_qr_image(payload)
+    guest_headers = {"X-Guest-Session-ID": f"qr_anon_{uuid.uuid4().hex[:8]}"}
 
     fn = f"test_qr_anon_{uuid.uuid4().hex[:6]}.png"
-    upload_resp = client.post("/upload", files={"file": (fn, img_bytes, "image/png")})
+    upload_resp = client.post("/upload", headers=guest_headers, files={"file": (fn, img_bytes, "image/png")})
     assert upload_resp.status_code == 200
     doc_id = upload_resp.json()["id"]
 
     # Search for arbitrary person name
-    resp_invented = client.post("/search", json={"query": "Ramesh Gupta"})
+    resp_invented = client.post("/search", headers=guest_headers, json={"query": "Ramesh Gupta"})
     assert resp_invented.status_code == 200
     matched = next((r for r in resp_invented.json()["results"] if r["id"] == doc_id), None)
     assert matched is None, "Identifier-only QR must NOT match invented or hallucinated names!"
@@ -313,14 +317,15 @@ def test_e2e_multi_qr_image(client: TestClient):
     doc.save(buf, format="PNG")
     img_bytes = buf.getvalue()
 
+    guest_headers = {"X-Guest-Session-ID": f"qr_dual_{uuid.uuid4().hex[:8]}"}
     fn = f"test_dual_qr_{uuid.uuid4().hex[:6]}.png"
-    upload_resp = client.post("/upload", files={"file": (fn, img_bytes, "image/png")})
+    upload_resp = client.post("/upload", headers=guest_headers, files={"file": (fn, img_bytes, "image/png")})
     assert upload_resp.status_code == 200
     doc_id = upload_resp.json()["id"]
     expected_id = upload_resp.json().get("canonical_image_id") or doc_id
 
     # Search Merchant A
-    resp_a = client.post("/search", json={"query": "Alpha Cafe"})
+    resp_a = client.post("/search", headers=guest_headers, json={"query": "Alpha Cafe"})
     assert resp_a.status_code == 200
     assert any(
         r["id"] in (doc_id, expected_id)
@@ -330,7 +335,7 @@ def test_e2e_multi_qr_image(client: TestClient):
     )
 
     # Search Merchant B
-    resp_b = client.post("/search", json={"query": "Beta Bakery"})
+    resp_b = client.post("/search", headers=guest_headers, json={"query": "Beta Bakery"})
     assert resp_b.status_code == 200
     assert any(
         r["id"] in (doc_id, expected_id)
@@ -350,18 +355,19 @@ def test_e2e_combined_ocr_and_qr_search(client: TestClient):
     qr_payload = "upi://pay?pa=campusfee@okhdfcbank&pn=Campus%20Canteen%20Services"
     img_bytes = _create_receipt_with_qr(text_lines, qr_payload)
 
+    guest_headers = {"X-Guest-Session-ID": f"qr_rec_{uuid.uuid4().hex[:8]}"}
     fn = f"test_receipt_qr_{uuid.uuid4().hex[:6]}.png"
-    upload_resp = client.post("/upload", files={"file": (fn, img_bytes, "image/png")})
+    upload_resp = client.post("/upload", headers=guest_headers, files={"file": (fn, img_bytes, "image/png")})
     assert upload_resp.status_code == 200
     doc_id = upload_resp.json()["id"]
 
     # 1. Search by OCR text keyword
-    resp_text = client.post("/search", json={"query": "Tuition Fee"})
+    resp_text = client.post("/search", headers=guest_headers, json={"query": "Tuition Fee"})
     assert resp_text.status_code == 200
     assert _find_doc(resp_text.json()["results"], doc_id) is not None, "Document not found by OCR text!"
 
     # 2. Search by QR merchant name
-    resp_qr = client.post("/search", json={"query": "Campus Canteen"})
+    resp_qr = client.post("/search", headers=guest_headers, json={"query": "Campus Canteen"})
     assert resp_qr.status_code == 200
     assert _find_doc(resp_qr.json()["results"], doc_id) is not None, "Document not found by QR merchant name!"
 
@@ -435,8 +441,9 @@ def test_e2e_corrupted_or_non_qr_image_handled_gracefully(client: TestClient):
     buf = io.BytesIO()
     plain.save(buf, format="JPEG")
 
+    guest_headers = {"X-Guest-Session-ID": f"qr_plain_{uuid.uuid4().hex[:8]}"}
     fn = f"test_plain_{uuid.uuid4().hex[:6]}.jpg"
-    upload_resp = client.post("/upload", files={"file": (fn, buf.getvalue(), "image/jpeg")})
+    upload_resp = client.post("/upload", headers=guest_headers, files={"file": (fn, buf.getvalue(), "image/jpeg")})
     assert upload_resp.status_code == 200
     data = upload_resp.json()
     assert data.get("qr_payload") == "" or data.get("qr_payload") is None

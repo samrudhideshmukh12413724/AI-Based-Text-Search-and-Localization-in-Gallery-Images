@@ -183,7 +183,7 @@ def match_temporal_criteria(doc: Dict[str, Any], temporal_filter: Dict[str, Any]
     return 0.5
 
 
-def metadata_search(query: str, min_score: float = 0.65) -> Dict[str, Any]:
+def metadata_search(query: str, min_score: float = 0.65, user_id: Optional[int] = None) -> Dict[str, Any]:
     """
     Executes unified search combining keyword/fuzzy text matching with metadata/temporal filters.
     """
@@ -194,7 +194,7 @@ def metadata_search(query: str, min_score: float = 0.65) -> Dict[str, Any]:
     # If query had only temporal tokens (e.g. "2026" or "March 2026")
     effective_text_query = cleaned_query if cleaned_query else query
 
-    text_res = unified_text_search(effective_text_query, min_score=min_score)
+    text_res = unified_text_search(effective_text_query, min_score=min_score, user_id=user_id)
     candidates = text_res.get("results", [])
 
     if not temporal_filter.get("is_temporal"):
@@ -204,7 +204,7 @@ def metadata_search(query: str, min_score: float = 0.65) -> Dict[str, Any]:
     enriched_results = []
     for item in candidates:
         img_id = item["id"]
-        doc_row = database.get_image_by_id(img_id) or {}
+        doc_row = database.get_image_by_id(img_id, user_id=user_id) or {}
         t_score = match_temporal_criteria(doc_row, temporal_filter)
 
         # If document contradicts the temporal filter, drop or heavily penalize

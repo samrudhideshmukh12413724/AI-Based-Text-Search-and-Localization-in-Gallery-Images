@@ -1,6 +1,7 @@
 """SQLite storage for image names, paths, extracted OCR text, Phase 3 visual object metadata, and Phase 3B visual region embeddings."""
 
 import os
+import re
 import json
 import sqlite3
 from datetime import datetime, timezone
@@ -51,7 +52,7 @@ def init_db() -> None:
         user_columns = [col[1] for col in conn.execute("PRAGMA table_info(users)").fetchall()]
         if "is_admin" not in user_columns:
             conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER DEFAULT 0")
-        conn.execute("UPDATE users SET is_admin = 1 WHERE id = 1 OR username = 'alice'")
+        conn.execute("UPDATE users SET is_admin = 1 WHERE id = 1")
 
         columns = [col[1] for col in conn.execute("PRAGMA table_info(images)").fetchall()]
         if "user_id" not in columns:
@@ -108,6 +109,10 @@ def init_db() -> None:
             conn.execute("ALTER TABLE images ADD COLUMN is_quarantined INTEGER DEFAULT 0")
             # Automatically quarantine unassigned historical documents created under user_id=1
             conn.execute("UPDATE images SET is_quarantined = 1, is_demo = 0 WHERE user_id = 1")
+        if "gps_latitude" not in columns:
+            conn.execute("ALTER TABLE images ADD COLUMN gps_latitude REAL DEFAULT NULL")
+        if "gps_longitude" not in columns:
+            conn.execute("ALTER TABLE images ADD COLUMN gps_longitude REAL DEFAULT NULL")
 
         # Indexes for fast lookup
         conn.execute("CREATE INDEX IF NOT EXISTS idx_images_user_id ON images(user_id)")
@@ -160,6 +165,35 @@ def init_db() -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_relationships_source ON image_relationships(source_image_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_relationships_target ON image_relationships(target_image_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_relationships_type ON image_relationships(relationship_type)")
+
+        # SQLite FTS5 Full-Text Search Virtual Table with Porter Stemming & Unicode61 Tokenizer
+        try:
+            conn.execute(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS images_fts USING fts5(
+                    image_id UNINDEXED,
+                    image_name,
+                    extracted_text,
+                    cleaned_text,
+                    blip_caption,
+                    qr_payload,
+                    tokenize = 'porter unicode61'
+                )
+                """
+            )
+            # Automatic backfill if images_fts is empty and images contains records
+            fts_count = conn.execute("SELECT count(*) FROM images_fts").fetchone()[0]
+            img_count = conn.execute("SELECT count(*) FROM images").fetchone()[0]
+            if fts_count == 0 and img_count > 0:
+                conn.execute(
+                    """
+                    INSERT INTO images_fts(image_id, image_name, extracted_text, cleaned_text, blip_caption, qr_payload)
+                    SELECT id, image_name, extracted_text, cleaned_text, blip_caption, qr_payload FROM images
+                    """
+                )
+        except Exception as fts_err:
+            print(f"[FTS5 Init Warning] Failed to initialize images_fts virtual table: {fts_err}")
+
         conn.commit()
 
 
@@ -263,6 +297,20 @@ def save_image(
             ).fetchone()
             row_id = row["id"]
 
+        # Synchronize SQLite FTS5 Full-Text Index
+        try:
+            conn.execute("DELETE FROM images_fts WHERE image_id = ?", (row_id,))
+            conn.execute(
+                """
+                INSERT INTO images_fts (image_id, image_name, extracted_text, cleaned_text, blip_caption, qr_payload)
+                VALUES (?, ?, ?, ?, '', ?)
+                """,
+                (row_id, image_name, extracted_text, cleaned, qr_payload),
+            )
+            conn.commit()
+        except Exception as fts_sync_err:
+            pass
+
     return get_image_by_id(row_id, include_quarantined=bool(is_quarantined))
 
 
@@ -335,6 +383,18 @@ def update_multimodal_payloads(
             """,
             (blip_caption, qr_payload, stego_payload, image_id),
         )
+        try:
+            conn.execute(
+                """
+                UPDATE images_fts SET
+                    blip_caption = COALESCE(NULLIF(?, ''), blip_caption),
+                    qr_payload = COALESCE(NULLIF(?, ''), qr_payload)
+                WHERE image_id = ?
+                """,
+                (blip_caption, qr_payload, image_id),
+            )
+        except Exception:
+            pass
         conn.commit()
         invalidate_cache()
 
@@ -440,6 +500,48 @@ def get_image_by_id(image_id: int, user_id: int | None = None, include_quarantin
 
 
 get_image = get_image_by_id
+
+
+def get_image_by_filename(image_name: str, include_quarantined: bool = False) -> dict | None:
+    """Retrieves a document record by its stored filename for upload ownership verification."""
+    global _cached_images
+    if _cached_images is None:
+        _load_all_images_to_cache()
+    if _cached_images is not None:
+        for row in _cached_images:
+            if row.get("image_name") == image_name:
+                if not include_quarantined and row.get("is_quarantined", 0) == 1:
+                    return None
+                return row
+
+    with _connect() as conn:
+        if include_quarantined:
+            row = conn.execute("SELECT * FROM images WHERE image_name = ? LIMIT 1", (image_name,)).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT * FROM images WHERE image_name = ? AND is_quarantined = 0 LIMIT 1",
+                (image_name,),
+            ).fetchone()
+    return _parse_row(row)
+
+
+def get_image_metadata(image_id: int, user_id: int | None = None) -> dict:
+    """Returns persisted file, temporal, and optional GPS metadata for an image."""
+    row = get_image_by_id(image_id, user_id=user_id, include_quarantined=False)
+    if not row:
+        return {}
+    return {
+        "image_id": row.get("id"),
+        "file_size_bytes": row.get("file_size_bytes", 0),
+        "image_width": row.get("image_width", 0),
+        "image_height": row.get("image_height", 0),
+        "file_format": row.get("file_format", ""),
+        "file_modified_at": row.get("file_modified_at", ""),
+        "exif_created_at": row.get("exif_created_at", ""),
+        "primary_date": row.get("primary_date", ""),
+        "gps_latitude": row.get("gps_latitude"),
+        "gps_longitude": row.get("gps_longitude"),
+    }
 
 
 def list_images(user_id: int | None = None, include_quarantined: bool = False) -> list[dict]:
@@ -781,6 +883,10 @@ def delete_image(image_id: int, user_id: int | None = None) -> bool:
         img_dict = _parse_row(row)
         conn.execute("DELETE FROM visual_regions WHERE image_id = ?", (image_id,))
         conn.execute("DELETE FROM image_relationships WHERE source_image_id = ? OR target_image_id = ?", (image_id, image_id))
+        try:
+            conn.execute("DELETE FROM images_fts WHERE image_id = ?", (image_id,))
+        except Exception:
+            pass
         conn.execute("DELETE FROM images WHERE id = ?", (image_id,))
         conn.commit()
 
@@ -834,6 +940,17 @@ def update_image_text(image_id: int, extracted_text: str, original_ocr_text: str
             """,
             (extracted_text, orig, cleaned, image_id),
         )
+        try:
+            conn.execute(
+                """
+                UPDATE images_fts
+                SET extracted_text = ?, cleaned_text = ?
+                WHERE image_id = ?
+                """,
+                (extracted_text, cleaned, image_id),
+            )
+        except Exception:
+            pass
         conn.commit()
         invalidate_cache()
 
@@ -883,6 +1000,98 @@ def get_sync_statistics(user_id: int | None = None) -> dict:
         counts[st] = counts.get(st, 0) + c
         counts["total"] += c
     return counts
+
+
+def search_images_fts5(
+    query: str,
+    user_id: int | None = None,
+    include_quarantined: bool = False,
+    limit: int = 50,
+) -> list[dict]:
+    """
+    Executes SQLite FTS5 full-text search with BM25 relevance ranking and text snippets.
+    Returns matched image records ordered by BM25 relevance.
+    """
+    clean_q = query.strip()
+    if not clean_q:
+        return []
+
+    # Sanitize and extract query tokens
+    tokens = [re.sub(r'[^\w\u0900-\u097F]', '', t) for t in clean_q.split()]
+    tokens = [t for t in tokens if t]
+    if not tokens:
+        return []
+
+    # Build prefix query for each token
+    fts_query = " ".join(f'"{t}"*' for t in tokens)
+    quar_clause = "" if include_quarantined else "AND img.is_quarantined = 0"
+
+    with _connect() as conn:
+        try:
+            if user_id is not None:
+                sql = f"""
+                    SELECT 
+                        img.*,
+                        bm25(images_fts) AS bm25_rank,
+                        snippet(images_fts, 2, '<b>', '</b>', '...', 12) AS text_snippet
+                    FROM images_fts
+                    JOIN images img ON images_fts.image_id = img.id
+                    WHERE images_fts MATCH ?
+                      AND img.user_id = ?
+                      {quar_clause}
+                    ORDER BY bm25_rank ASC
+                    LIMIT ?
+                """
+                rows = conn.execute(sql, (fts_query, user_id, limit)).fetchall()
+            else:
+                sql = f"""
+                    SELECT 
+                        img.*,
+                        bm25(images_fts) AS bm25_rank,
+                        snippet(images_fts, 2, '<b>', '</b>', '...', 12) AS text_snippet
+                    FROM images_fts
+                    JOIN images img ON images_fts.image_id = img.id
+                    WHERE images_fts MATCH ?
+                      {quar_clause}
+                    ORDER BY bm25_rank ASC
+                    LIMIT ?
+                """
+                rows = conn.execute(sql, (fts_query, limit)).fetchall()
+        except Exception:
+            # Fallback exact phrase match
+            try:
+                fallback_q = f'"{clean_q}"'
+                if user_id is not None:
+                    rows = conn.execute(
+                        f"""
+                        SELECT img.*, bm25(images_fts) AS bm25_rank, '' AS text_snippet
+                        FROM images_fts JOIN images img ON images_fts.image_id = img.id
+                        WHERE images_fts MATCH ? AND img.user_id = ? {quar_clause}
+                        ORDER BY bm25_rank ASC LIMIT ?
+                        """,
+                        (fallback_q, user_id, limit),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        f"""
+                        SELECT img.*, bm25(images_fts) AS bm25_rank, '' AS text_snippet
+                        FROM images_fts JOIN images img ON images_fts.image_id = img.id
+                        WHERE images_fts MATCH ? {quar_clause}
+                        ORDER BY bm25_rank ASC LIMIT ?
+                        """,
+                        (fallback_q, limit),
+                    ).fetchall()
+            except Exception:
+                return []
+
+    results = []
+    for r in rows:
+        d = _parse_row(r)
+        if d:
+            d["bm25_rank"] = float(r["bm25_rank"]) if "bm25_rank" in r.keys() else 0.0
+            d["text_snippet"] = r["text_snippet"] if "text_snippet" in r.keys() else ""
+            results.append(d)
+    return results
 
 
 

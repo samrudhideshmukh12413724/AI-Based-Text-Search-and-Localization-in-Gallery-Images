@@ -39,25 +39,39 @@ def test_group1_empty_search_protection(client: TestClient):
 
 def test_group2_search_quality_and_garbage_rejection(client: TestClient):
     """Nonsense and nonexistent queries must return zero results and reject weak drift."""
-    # 1. Nonexistent random token query
-    resp_garbage = client.post("/search", json={"query": "xyzqwerty999nonsense"})
-    assert resp_garbage.status_code == 200
-    data_garbage = resp_garbage.json()
-    assert data_garbage["count"] == 0
-    assert len(data_garbage["results"]) == 0
+    guest_id = f"quality_guest_{uuid.uuid4().hex[:8]}"
+    headers = {"X-Guest-Session-ID": guest_id}
+    guest_user = database.get_or_create_guest_user(guest_id)
+    seeded = database.save_image(
+        image_name=f"test_aadhaar_{uuid.uuid4().hex[:6]}.jpg",
+        image_path=f"/tmp/test_aadhaar_{uuid.uuid4().hex[:6]}.jpg",
+        extracted_text="Government of India Aadhaar Card Verification Sample",
+        user_id=guest_user["id"],
+        is_demo=0,
+        is_quarantined=0,
+    )
+    try:
+        # 1. Nonexistent random token query
+        resp_garbage = client.post("/search", headers=headers, json={"query": "xyzqwerty999nonsense"})
+        assert resp_garbage.status_code == 200
+        data_garbage = resp_garbage.json()
+        assert data_garbage["count"] == 0
+        assert len(data_garbage["results"]) == 0
 
-    # 2. Random characters query
-    resp_rand = client.post("/search", json={"query": "asdfghjkl"})
-    assert resp_rand.status_code == 200
-    assert resp_rand.json()["count"] == 0
+        # 2. Random characters query
+        resp_rand = client.post("/search", headers=headers, json={"query": "asdfghjkl"})
+        assert resp_rand.status_code == 200
+        assert resp_rand.json()["count"] == 0
 
-    # 3. Exact query for a known document keyword
-    resp_known = client.post("/search", json={"query": "Aadhaar"})
-    assert resp_known.status_code == 200
-    data_known = resp_known.json()
-    assert data_known["count"] > 0
-    assert any("aadhaar" in r.get("image_name", "").lower() or "aadhaar" in r.get("matched_text", "").lower()
-               for r in data_known["results"])
+        # 3. Exact query for a known document keyword within caller's tenant vault
+        resp_known = client.post("/search", headers=headers, json={"query": "Aadhaar"})
+        assert resp_known.status_code == 200
+        data_known = resp_known.json()
+        assert data_known["count"] > 0
+        assert any("aadhaar" in r.get("image_name", "").lower() or "aadhaar" in r.get("matched_text", "").lower()
+                   for r in data_known["results"])
+    finally:
+        database.delete_image(seeded["id"])
 
 
 def test_group3_privacy_and_tenant_isolation(client: TestClient):
@@ -106,18 +120,28 @@ def test_group3_privacy_and_tenant_isolation(client: TestClient):
 
 
 def test_group4_sync_check_endpoint(client: TestClient):
-    """Incremental sync-check correctly identifies synced vs missing files."""
+    """Incremental sync-check identifies synced vs missing files for authenticated owners and hides data from anon."""
+    from app import auth
     body = {
         "files": [
-            {"filename": "doc_composite_01_aadhaar.jpg", "size": 1024},
+            {"filename": "1000182254.jpg", "size": 1024},
             {"filename": "new_never_synced_receipt_2026.jpg", "size": 2048},
         ]
     }
-    resp = client.post("/images/sync-check", json=body)
+    # 1. Unauthenticated caller must receive full schema with 0 synced filenames disclosed
+    anon_resp = client.post("/images/sync-check", json=body)
+    assert anon_resp.status_code == 200
+    anon_data = anon_resp.json()
+    assert anon_data["total_checked"] == 2
+    assert anon_data["already_synced"] == []
+
+    # 2. Authenticated tenant owner sees their synced document cleanly
+    token = auth.create_access_token({"sub": "samrudhi deshmukh", "user_id": 24, "is_admin": False})
+    resp = client.post("/images/sync-check", headers={"Authorization": f"Bearer {token}"}, json=body)
     assert resp.status_code == 200
     data = resp.json()
     assert data["total_checked"] == 2
-    assert "doc_composite_01_aadhaar.jpg" in data["already_synced"]
+    assert "1000182254.jpg" in data["already_synced"]
     assert "new_never_synced_receipt_2026.jpg" in data["missing"]
 
 

@@ -1,4 +1,4 @@
-"""Semantic Search Engine using Sentence Transformers and Cosine Similarity."""
+"""Semantic Search Engine using Sentence Transformers, FAISS MIPS Vector Indexing, and Cosine Similarity."""
 
 import os
 import sys
@@ -13,24 +13,35 @@ import pickle
 import re
 from pathlib import Path
 from typing import Any, Optional
+import threading
 
 import numpy as np
 from sentence_transformers import SentenceTransformer, util
 
+try:
+    import faiss
+    FAISS_AVAILABLE = True
+except ImportError:
+    faiss = None
+    FAISS_AVAILABLE = False
+
 from app.database import list_images
 
-import os
 ROOT_DIR = Path(os.getenv("DOCULENS_ROOT", str(Path(__file__).resolve().parents[2])))
 EMBEDDINGS_FILE = ROOT_DIR / "database" / "embeddings.pkl"
+FAISS_INDEX_FILE = ROOT_DIR / "database" / "semantic_faiss.index"
 
 _model: SentenceTransformer | None = None
+_faiss_index: Any = None
+_faiss_lock = threading.RLock()
+_IN_MEMORY_CACHE = {"embeddings": None, "metadata": None}
+_embedding_lock = threading.RLock()
 
 
 def get_embedding_model() -> SentenceTransformer:
     """Lazy-load the SentenceTransformer model singleton with local cache snapshot support."""
     global _model
     if _model is None:
-        # Check local huggingface snapshot first to avoid remote connection timeouts
         snapshots = list(Path.home().glob(".cache/huggingface/hub/models--sentence-transformers--all-MiniLM-L6-v2/snapshots/*"))
         if snapshots:
             try:
@@ -46,12 +57,53 @@ def get_embedding_model() -> SentenceTransformer:
     return _model
 
 
+def get_faiss_index() -> Any:
+    """Retrieves or loads the persistent FAISS IndexFlatIP(384) vector index."""
+    global _faiss_index
+    if not FAISS_AVAILABLE:
+        return None
+    if _faiss_index is not None:
+        return _faiss_index
+
+    with _faiss_lock:
+        if _faiss_index is not None:
+            return _faiss_index
+        if FAISS_INDEX_FILE.exists():
+            try:
+                _faiss_index = faiss.read_index(str(FAISS_INDEX_FILE))
+                return _faiss_index
+            except Exception as e:
+                print(f"[FAISS Load Warning] {e}")
+
+        # If index file does not exist, build from cache/database if available
+        index_data = load_embeddings_index()
+        if index_data and index_data[0] is not None and len(index_data[1]) > 0:
+            doc_embeddings, _ = index_data
+            emb_np = doc_embeddings.detach().cpu().numpy().astype(np.float32) if hasattr(doc_embeddings, "detach") else np.array(doc_embeddings, dtype=np.float32)
+            if emb_np.ndim == 2 and emb_np.shape[0] > 0:
+                faiss.normalize_L2(emb_np)
+                idx = faiss.IndexFlatIP(emb_np.shape[1])
+                idx.add(emb_np)
+                try:
+                    FAISS_INDEX_FILE.parent.mkdir(parents=True, exist_ok=True)
+                    faiss.write_index(idx, str(FAISS_INDEX_FILE))
+                except Exception:
+                    pass
+                _faiss_index = idx
+                return _faiss_index
+    return None
+
+
 def build_embeddings_index() -> int:
     """
-    Generate and save embeddings for all images currently in SQLite.
+    Generate and save embeddings for all images currently in SQLite,
+    building both the pickle vector cache and FAISS IndexFlatIP index.
     Returns the number of indexed documents.
     """
-    images = list_images()
+    global _faiss_index
+    images = list_images(include_quarantined=False)
+    if not images:
+        images = list_images(include_quarantined=True)
     if not images:
         return 0
 
@@ -59,7 +111,7 @@ def build_embeddings_index() -> int:
     
     texts = []
     metadata = []
-    from app.translation import is_devanagari, translate_indic_text, get_query_expansions
+    from app.translation import is_devanagari, translate_indic_text
     for img in images:
         raw_ocr = (img.get("cleaned_text") or img.get("extracted_text") or "").strip()
         qr_info = (img.get("qr_payload") or "").strip()
@@ -77,18 +129,28 @@ def build_embeddings_index() -> int:
     with open(EMBEDDINGS_FILE, "wb") as f:
         pickle.dump({"embeddings": embeddings, "metadata": metadata}, f)
 
+    with _embedding_lock:
+        _IN_MEMORY_CACHE["embeddings"] = embeddings
+        _IN_MEMORY_CACHE["metadata"] = metadata
+
+    if FAISS_AVAILABLE:
+        emb_np = embeddings.detach().cpu().numpy().astype(np.float32)
+        faiss.normalize_L2(emb_np)
+        idx = faiss.IndexFlatIP(emb_np.shape[1])
+        idx.add(emb_np)
+        with _faiss_lock:
+            _faiss_index = idx
+            try:
+                faiss.write_index(idx, str(FAISS_INDEX_FILE))
+            except Exception as e:
+                print(f"[FAISS Write Warning] {e}")
+
     return len(texts)
 
 
-import threading
-
-_IN_MEMORY_CACHE = {"embeddings": None, "metadata": None}
-_embedding_lock = threading.Lock()
-
-
 def append_single_embedding(doc_row: dict) -> None:
-    """Incrementally append a single new document embedding in <1ms in-memory instead of disk thrashing."""
-    global _IN_MEMORY_CACHE
+    """Incrementally upsert a single document embedding to memory, disk, and FAISS."""
+    global _IN_MEMORY_CACHE, _faiss_index
     raw_ocr = (doc_row.get("cleaned_text") or doc_row.get("extracted_text") or "").strip()
     qr_info = (doc_row.get("qr_payload") or "").strip()
     blip_info = (doc_row.get("blip_caption") or "").strip()
@@ -101,6 +163,7 @@ def append_single_embedding(doc_row: dict) -> None:
         text = tr["searchable_translated_text"]
     model = get_embedding_model()
     new_emb = model.encode([text], convert_to_tensor=True)
+    doc_id = doc_row.get("id")
 
     if not EMBEDDINGS_FILE.exists():
         build_embeddings_index()
@@ -108,31 +171,138 @@ def append_single_embedding(doc_row: dict) -> None:
 
     with _embedding_lock:
         try:
-            # Load from in-memory cache if warm, else from disk
             if _IN_MEMORY_CACHE["embeddings"] is None:
                 with open(EMBEDDINGS_FILE, "rb") as f:
                     data = pickle.load(f)
                 old_embeddings = data.get("embeddings")
-                old_metadata = data.get("metadata", [])
+                old_metadata = list(data.get("metadata", []))
             else:
                 old_embeddings = _IN_MEMORY_CACHE["embeddings"]
-                old_metadata = _IN_MEMORY_CACHE["metadata"]
+                old_metadata = list(_IN_MEMORY_CACHE["metadata"])
 
             import torch
+            existing_idx = next((i for i, m in enumerate(old_metadata) if m.get("id") == doc_id), None)
+
+            if existing_idx is not None:
+                old_metadata[existing_idx] = dict(doc_row)
+                if isinstance(old_embeddings, torch.Tensor):
+                    updated_embeddings = old_embeddings.clone()
+                    updated_embeddings[existing_idx] = new_emb[0].to(updated_embeddings.device)
+                else:
+                    updated_embeddings = np.array(old_embeddings, copy=True)
+                    updated_embeddings[existing_idx] = new_emb.detach().cpu().numpy()[0]
+                _IN_MEMORY_CACHE["embeddings"] = updated_embeddings
+                _IN_MEMORY_CACHE["metadata"] = old_metadata
+                with open(EMBEDDINGS_FILE, "wb") as f:
+                    pickle.dump({"embeddings": updated_embeddings, "metadata": old_metadata}, f)
+                _rebuild_faiss_from_tensor_locked(updated_embeddings)
+                return
+
             if isinstance(old_embeddings, torch.Tensor):
                 updated_embeddings = torch.cat([old_embeddings, new_emb], dim=0)
             else:
-                updated_embeddings = np.vstack([old_embeddings, new_emb.cpu().numpy()])
+                updated_embeddings = np.vstack([old_embeddings, new_emb.detach().cpu().numpy()])
 
-            old_metadata.append(doc_row)
+            old_metadata.append(dict(doc_row))
             _IN_MEMORY_CACHE["embeddings"] = updated_embeddings
             _IN_MEMORY_CACHE["metadata"] = old_metadata
 
             with open(EMBEDDINGS_FILE, "wb") as f:
                 pickle.dump({"embeddings": updated_embeddings, "metadata": old_metadata}, f)
-        except Exception:
+
+            if FAISS_AVAILABLE:
+                with _faiss_lock:
+                    idx = get_faiss_index()
+                    if idx is not None and idx.ntotal == len(old_metadata) - 1:
+                        new_np = new_emb.detach().cpu().numpy().astype(np.float32)
+                        faiss.normalize_L2(new_np)
+                        idx.add(new_np)
+                        faiss.write_index(idx, str(FAISS_INDEX_FILE))
+                    else:
+                        _rebuild_faiss_from_tensor_unlocked(updated_embeddings)
+        except Exception as e:
+            print(f"[Semantic Index Incremental Warning] {e}; rebuilding full index.")
             build_embeddings_index()
 
+
+def _rebuild_faiss_from_tensor_unlocked(embeddings: Any) -> None:
+    global _faiss_index
+    if not FAISS_AVAILABLE or embeddings is None or len(embeddings) == 0:
+        return
+    emb_np = embeddings.detach().cpu().numpy().astype(np.float32) if hasattr(embeddings, "detach") else np.array(embeddings, dtype=np.float32)
+    if emb_np.ndim == 2 and emb_np.shape[0] > 0:
+        faiss.normalize_L2(emb_np)
+        idx = faiss.IndexFlatIP(emb_np.shape[1])
+        idx.add(emb_np)
+        FAISS_INDEX_FILE.parent.mkdir(parents=True, exist_ok=True)
+        faiss.write_index(idx, str(FAISS_INDEX_FILE))
+        _faiss_index = idx
+
+
+def _rebuild_faiss_from_tensor_locked(embeddings: Any) -> None:
+    with _faiss_lock:
+        _rebuild_faiss_from_tensor_unlocked(embeddings)
+
+
+def remove_single_embedding(image_id: int) -> bool:
+    """Removes deleted document vector and metadata from RAM, pickle, and FAISS index."""
+    global _IN_MEMORY_CACHE, _faiss_index
+    if not EMBEDDINGS_FILE.exists() and _IN_MEMORY_CACHE["embeddings"] is None:
+        return False
+
+    with _embedding_lock:
+        try:
+            if _IN_MEMORY_CACHE["embeddings"] is None:
+                with open(EMBEDDINGS_FILE, "rb") as f:
+                    data = pickle.load(f)
+                old_embeddings = data.get("embeddings")
+                old_metadata = list(data.get("metadata", []))
+            else:
+                old_embeddings = _IN_MEMORY_CACHE["embeddings"]
+                old_metadata = list(_IN_MEMORY_CACHE["metadata"])
+
+            keep_indices = [i for i, m in enumerate(old_metadata) if m.get("id") != image_id]
+            if len(keep_indices) == len(old_metadata):
+                return False
+
+            new_metadata = [old_metadata[i] for i in keep_indices]
+            import torch
+            if len(keep_indices) == 0:
+                if isinstance(old_embeddings, torch.Tensor):
+                    new_embeddings = old_embeddings[:0]
+                else:
+                    new_embeddings = np.empty((0, 384), dtype=np.float32)
+                _IN_MEMORY_CACHE["embeddings"] = new_embeddings
+                _IN_MEMORY_CACHE["metadata"] = []
+                with open(EMBEDDINGS_FILE, "wb") as f:
+                    pickle.dump({"embeddings": new_embeddings, "metadata": []}, f)
+                with _faiss_lock:
+                    if FAISS_AVAILABLE:
+                        idx = faiss.IndexFlatIP(384)
+                        FAISS_INDEX_FILE.parent.mkdir(parents=True, exist_ok=True)
+                        faiss.write_index(idx, str(FAISS_INDEX_FILE))
+                        _faiss_index = idx
+                    else:
+                        _faiss_index = None
+                return True
+
+            if isinstance(old_embeddings, torch.Tensor):
+                idx_tensor = torch.tensor(keep_indices, dtype=torch.long, device=old_embeddings.device)
+                new_embeddings = old_embeddings.index_select(0, idx_tensor)
+            else:
+                new_embeddings = np.asarray(old_embeddings)[keep_indices]
+
+            _IN_MEMORY_CACHE["embeddings"] = new_embeddings
+            _IN_MEMORY_CACHE["metadata"] = new_metadata
+            with open(EMBEDDINGS_FILE, "wb") as f:
+                pickle.dump({"embeddings": new_embeddings, "metadata": new_metadata}, f)
+
+            _rebuild_faiss_from_tensor_locked(new_embeddings)
+            return True
+        except Exception as e:
+            print(f"[Semantic Index Remove Warning] {e}; falling back to full rebuild.")
+            build_embeddings_index()
+            return True
 
 
 def load_embeddings_index() -> tuple[Any, list[dict]] | None:
@@ -164,11 +334,11 @@ def semantic_search(
     query: str,
     top_k: int = 10,
     min_score: Optional[float] = None,
+    user_id: Optional[int] = None,
 ) -> list[dict]:
     """
-    Perform semantic vector search using cosine similarity and Adaptive Dynamic Thresholding.
-    Prevents Data Drift by dynamically calculating tau_adaptive(Q, scores) based on mean,
-    standard deviation, and query length penalty instead of relying on a static cutoff.
+    Perform semantic vector search using FAISS MIPS IndexFlatIP (or Cosine BLAS fallback)
+    and Adaptive Dynamic Thresholding, strictly pre-filtered by tenant user_id when provided.
     """
     q_clean = (query or "").strip()
     if not q_clean:
@@ -189,18 +359,45 @@ def semantic_search(
     search_query_text = " ".join(expanded_terms[:3]) if len(expanded_terms) > 1 else query
     query_emb = model.encode(search_query_text, convert_to_tensor=True)
 
-    # Compute cosine similarity between query and all documents (vectorized)
-    cos_scores = util.cos_sim(query_emb, doc_embeddings)[0]
-    scores_arr = cos_scores.detach().cpu().numpy()
+    faiss_idx = get_faiss_index()
+    scores_arr = None
+
+    if faiss_idx is not None and faiss_idx.ntotal == len(metadata):
+        try:
+            q_np = query_emb.detach().cpu().numpy().astype(np.float32)
+            if q_np.ndim == 1:
+                q_np = q_np.reshape(1, -1)
+            faiss.normalize_L2(q_np)
+            # Full candidate MIPS search using FAISS
+            D, I = faiss_idx.search(q_np, len(metadata))
+            scores_arr = np.zeros(len(metadata), dtype=np.float32)
+            scores_arr[I[0]] = D[0]
+        except Exception:
+            scores_arr = None
+
+    # Fallback to PyTorch/NumPy BLAS cosine similarity if FAISS was bypassed
+    if scores_arr is None:
+        cos_scores = util.cos_sim(query_emb, doc_embeddings)[0]
+        scores_arr = cos_scores.detach().cpu().numpy()
+
     raw_scores = [round(float(s), 4) for s in scores_arr]
+
+    eligible_indices = [
+        idx for idx, m in enumerate(metadata)
+        if (user_id is None or m.get("user_id") == user_id)
+        and (not m.get("indexing_status") or m.get("indexing_status") == "completed")
+        and m.get("is_quarantined", 0) == 0
+    ]
+    if not eligible_indices:
+        return []
+
+    scoped_raw_scores = [raw_scores[idx] for idx in eligible_indices]
 
     # Calculate Adaptive Dynamic Threshold if min_score is not explicitly provided
     if min_score is None:
         from app.scoring.custom_scorer import get_custom_scorer
         scorer = get_custom_scorer()
-        # Calibrated tau_adaptive for semantic embeddings
-        dynamic_tau = scorer.compute_adaptive_threshold(query, raw_scores)
-        # Calibrated tau_adaptive: 0.44 for numeric guards, 0.42 for short single-word entities, 0.40 for general phrases
+        dynamic_tau = scorer.compute_adaptive_threshold(query, scoped_raw_scores)
         if is_num_q:
             min_tau_bound = 0.44
         elif len(q_clean.split()) == 1 and len(q_clean) <= 6:
@@ -211,20 +408,15 @@ def semantic_search(
     else:
         calibrated_threshold = min_score
 
-    # Rank & filter results by adaptive threshold
     results = []
     debug_search = os.getenv("DEBUG_SEARCH", "0") == "1"
 
-    for idx, score_val in enumerate(raw_scores):
+    for idx in eligible_indices:
+        score_val = raw_scores[idx]
         doc_info = dict(metadata[idx])
-        # Skip incomplete or failed indexing records
-        if doc_info.get("indexing_status") and doc_info.get("indexing_status") != "completed":
-            continue
         img_name = doc_info.get("image_name") or Path(doc_info.get("image_path", "")).name
         raw_t = (doc_info.get("extracted_text", "") + " " + doc_info.get("cleaned_text", "")).lower()
 
-        # Guard for numeric queries (e.g. "100", "88", "1890"):
-        # Accept candidates if any number token appears in OCR text or filename
         q_nums = re.findall(r"\d+", q_clean)
         has_num_match = any(num in raw_t or num in img_name.lower() for num in q_nums) if q_nums else False
         if is_num_q and not has_num_match and score_val < 0.52:
@@ -241,7 +433,6 @@ def semantic_search(
             if debug_search and score_val > 0.15:
                 print(f"  -> REJECT: {img_name:<28} | Score: {score_val:.4f} < {calibrated_threshold:.4f}")
 
-    # Sort descending by similarity score
     results.sort(key=lambda x: x["similarity_score"], reverse=True)
     if debug_search:
         print(f"[Semantic Search] Total eligible matches passing adaptive threshold: {len(results[:top_k])}\n")

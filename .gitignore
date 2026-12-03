@@ -71,5 +71,7 @@ database/*backup*
 database/backups/
 database/*.pkl
 database/embeddings.pkl
+database/*.index
+database/keys/
 !database/.gitkeep
 
