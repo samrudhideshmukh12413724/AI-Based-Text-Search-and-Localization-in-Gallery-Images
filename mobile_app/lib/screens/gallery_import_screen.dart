@@ -2,9 +2,12 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
+import 'auth_screen.dart';
 
 class GalleryImportScreen extends StatefulWidget {
-  const GalleryImportScreen({super.key});
+  final Future<List<PlatformFile>> Function()? testPickFiles;
+
+  const GalleryImportScreen({super.key, this.testPickFiles});
 
   @override
   State<GalleryImportScreen> createState() => _GalleryImportScreenState();
@@ -12,11 +15,11 @@ class GalleryImportScreen extends StatefulWidget {
 
 class _GalleryImportScreenState extends State<GalleryImportScreen> {
   final ApiService _api = ApiService();
-  int _activeSegment = 0; // 0: Recent, 1: Albums
   List<PlatformFile> _pickedFiles = [];
   final Set<int> _selectedIndices = {};
   bool _importing = false;
   String? _statusText;
+  String? _errorSummary;
 
   @override
   void initState() {
@@ -29,56 +32,114 @@ class _GalleryImportScreenState extends State<GalleryImportScreen> {
 
   Future<void> _loadFromDevice() async {
     try {
-      final res = await FilePicker.pickFiles(
-        allowMultiple: true,
-        type: FileType.custom,
-        allowedExtensions: ['jpg', 'jpeg', 'png', 'webp', 'pdf'],
-        withData: true,
-      );
-      if (res != null && res.files.isNotEmpty) {
+      final List<PlatformFile> files;
+      if (widget.testPickFiles != null) {
+        files = await widget.testPickFiles!();
+      } else {
+        final res = await FilePicker.pickFiles(
+          allowMultiple: true,
+          type: FileType.custom,
+          allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'],
+          withData: true,
+        );
+        files = res?.files ?? [];
+      }
+      if (files.isNotEmpty) {
         setState(() {
-          _pickedFiles = res.files;
+          _pickedFiles = files;
+          _errorSummary = null;
           _selectedIndices.clear();
-          // Select all by default or first two
           for (int i = 0; i < _pickedFiles.length; i++) {
             _selectedIndices.add(i);
           }
         });
       }
-    } catch (_) {}
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _errorSummary = ApiService.cleanErrorMessage(e, 'Could not open image picker.');
+        });
+      }
+    }
   }
 
   Future<void> _importSelected() async {
     if (_selectedIndices.isEmpty) return;
 
-    final selectedFiles = _selectedIndices.map((i) => _pickedFiles[i]).toList();
+    final sortedIdx = _selectedIndices.toList()..sort();
+    final selectedFiles = sortedIdx.map((i) => _pickedFiles[i]).toList();
 
     setState(() {
       _importing = true;
-      _statusText = 'Importing ${selectedFiles.length} documents...';
+      _errorSummary = null;
+      _statusText = 'Importing ${selectedFiles.length} image(s)...';
     });
 
-    int count = 0;
+    int successCount = 0;
+    int failedCount = 0;
+    String? lastError;
+
     for (int i = 0; i < selectedFiles.length; i++) {
       final file = selectedFiles[i];
-      if (file.bytes == null) continue;
-      setState(() => _statusText = 'Indexing ${i + 1} of ${selectedFiles.length} (${file.name})...');
+      if (file.bytes == null || file.bytes!.isEmpty) {
+        failedCount++;
+        lastError = '${file.name}: empty or unreadable file bytes.';
+        continue;
+      }
+      if (mounted) {
+        setState(() => _statusText = 'Uploading & queuing ${i + 1} of ${selectedFiles.length} (${file.name})...');
+      }
       try {
         await _api.uploadImageBytes(file.bytes!, file.name, asyncProcessing: true);
-        count++;
-      } catch (_) {}
+        successCount++;
+      } on AuthExpiredException catch (e) {
+        if (!mounted) return;
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => AuthScreen(initialNotice: e.message)),
+          (route) => false,
+        );
+        return;
+      } catch (e) {
+        failedCount++;
+        lastError = '${file.name}: ${ApiService.cleanErrorMessage(e)}';
+      }
     }
 
-    if (mounted) {
-      setState(() => _importing = false);
+    if (!mounted) return;
+    setState(() {
+      _importing = false;
+      _statusText = null;
+      if (failedCount > 0) {
+        _errorSummary = lastError ?? '$failedCount file(s) failed to upload.';
+      }
+    });
+
+    if (successCount > 0 && failedCount == 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('✅ Imported $count documents to Vault!'),
+          content: Text('Queued $successCount document(s) for EasyOCR & embedding indexing.'),
           backgroundColor: AppTheme.success,
           behavior: SnackBarBehavior.floating,
         ),
       );
-      Navigator.of(context).pop();
+      Navigator.of(context).pop(true);
+    } else if (successCount > 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Queued $successCount document(s), $failedCount failed: ${lastError ?? ''}'),
+          backgroundColor: const Color(0xFFD97706),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      Navigator.of(context).pop(true);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Import failed: ${lastError ?? 'No documents could be uploaded.'}'),
+          backgroundColor: AppTheme.error,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
     }
   }
 
@@ -103,61 +164,60 @@ class _GalleryImportScreenState extends State<GalleryImportScreen> {
       body: SafeArea(
         child: Column(
           children: [
-            // Segmented Tab (Recent / Albums)
+            // Selection action bar (replaces non-functional Recent/Albums tabs)
             Container(
-              margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-              padding: const EdgeInsets.all(4),
+              margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
                 color: const Color(0xFFF1F5F9),
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Row(
                 children: [
+                  const Icon(Icons.photo_library_outlined, size: 16, color: AppTheme.textSecondary),
+                  const SizedBox(width: 8),
                   Expanded(
-                    child: GestureDetector(
-                      onTap: () => setState(() => _activeSegment = 0),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        decoration: BoxDecoration(
-                          color: _activeSegment == 0 ? AppTheme.primary : Colors.transparent,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          'Recent',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.bold,
-                            color: _activeSegment == 0 ? Colors.white : AppTheme.textSecondary,
-                          ),
-                        ),
-                      ),
+                    child: Text(
+                      '${_pickedFiles.length} image(s) • JPG, PNG, WEBP only',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.textSecondary),
                     ),
                   ),
-                  Expanded(
-                    child: GestureDetector(
-                      onTap: () => setState(() => _activeSegment = 1),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        decoration: BoxDecoration(
-                          color: _activeSegment == 1 ? AppTheme.primary : Colors.transparent,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          'Albums',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.bold,
-                            color: _activeSegment == 1 ? Colors.white : AppTheme.textSecondary,
-                          ),
-                        ),
-                      ),
+                  if (_pickedFiles.isNotEmpty) ...[
+                    TextButton(
+                      onPressed: () {
+                        setState(() {
+                          for (int i = 0; i < _pickedFiles.length; i++) {
+                            _selectedIndices.add(i);
+                          }
+                        });
+                      },
+                      style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                      child: const Text('Select All', style: TextStyle(fontSize: 12)),
                     ),
-                  ),
+                    TextButton(
+                      onPressed: () => setState(() => _selectedIndices.clear()),
+                      style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                      child: const Text('Clear', style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+                    ),
+                  ],
                 ],
               ),
             ),
+            if (_errorSummary != null)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEF2F2),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFFECACA)),
+                ),
+                child: Text(
+                  _errorSummary!,
+                  style: const TextStyle(fontSize: 12, color: AppTheme.error, fontWeight: FontWeight.w500),
+                ),
+              ),
 
             // Image Grid with Checkmark Selectors
             Expanded(
@@ -229,6 +289,13 @@ class _GalleryImportScreenState extends State<GalleryImportScreen> {
                                       ? Image.memory(
                                           file.bytes!,
                                           fit: BoxFit.cover,
+                                          errorBuilder: (_, __, ___) => const Center(
+                                            child: Icon(
+                                              Icons.broken_image_outlined,
+                                              size: 28,
+                                              color: AppTheme.textMuted,
+                                            ),
+                                          ),
                                         )
                                       : Center(
                                           child: Icon(

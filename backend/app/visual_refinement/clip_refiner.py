@@ -13,7 +13,7 @@ from app import database
 from app.visual_refinement.prompts import build_prompt_ensemble, sanitize_query
 from app.visual_refinement.ranking import rank_visual_candidates
 
-DEFAULT_VISUAL_THRESHOLD: float = 0.245
+DEFAULT_VISUAL_THRESHOLD: float = 0.250
 DEFAULT_CACHE_MAX_SIZE: int = 256
 
 
@@ -49,10 +49,19 @@ class VisualRefiner:
         }
 
     def clear_cache(self) -> None:
-        """Clears all cached query embeddings and resets hit/miss counters."""
+        """Clears all cached query embeddings, FAISS region cache, and resets counters."""
         self._cache.clear()
+        self.invalidate_index_cache()
         self.cache_hits = 0
         self.cache_misses = 0
+
+    def invalidate_index_cache(self) -> None:
+        """Invalidates cached 512-D region matrix and FAISS IndexFlatIP cache after DB updates or deletions."""
+        self._cached_region_signature = None
+        self._cached_region_matrix = np.empty((0, 512), dtype=np.float32)
+        self._cached_region_records = []
+        self._cached_faiss_index = None
+        self._cached_faiss_signature = None
 
     def encode_query(self, query: str, bypass_cache: bool = False) -> np.ndarray:
         """
@@ -97,13 +106,15 @@ class VisualRefiner:
             elif not isinstance(text_features, torch.Tensor):
                 text_features = text_features[0]
             # Step 4: Normalize every prompt embedding independently
-            text_features = text_features / text_features.norm(p=2, dim=-1, keepdim=True)
+            text_features = text_features / text_features.norm(p=2, dim=-1, keepdim=True).clamp(min=1e-12)
             # Step 5: Average normalized embeddings deterministically
             ensemble_vec = text_features.mean(dim=0, keepdim=True)
             # Step 6: Normalize final aggregate embedding
-            ensemble_vec = ensemble_vec / ensemble_vec.norm(p=2, dim=-1, keepdim=True)
+            ensemble_vec = ensemble_vec / ensemble_vec.norm(p=2, dim=-1, keepdim=True).clamp(min=1e-12)
 
         vec_np = ensemble_vec.cpu().numpy().astype(np.float32)
+        if not np.all(np.isfinite(vec_np)):
+            raise ValueError("CLIP refined query embedding contains NaN or Inf values.")
 
         # 5. Store in LRU cache
         if not bypass_cache:
@@ -132,10 +143,10 @@ class VisualRefiner:
             valid_regions = []
             for r in regions:
                 emb_blob = r.get("embedding_blob")
-                if emb_blob:
+                if emb_blob and len(emb_blob) == 512 * 4:
                     try:
                         vec = np.frombuffer(emb_blob, dtype=np.float32)
-                        if vec.shape == (512,):
+                        if vec.shape == (512,) and np.all(np.isfinite(vec)) and np.linalg.norm(vec) > 1e-12:
                             blobs.append(vec)
                             valid_regions.append(r)
                     except Exception:
@@ -154,6 +165,7 @@ class VisualRefiner:
         mat = self._cached_region_matrix
         valid_regs = self._cached_region_records
         if len(mat) == 0:
+            self._cached_faiss_index = None
             return {}
 
         # FAISS IndexFlatIP(512) Accelerated MIPS Vector Retrieval
@@ -162,7 +174,7 @@ class VisualRefiner:
         if (cached_faiss is None or cached_faiss.ntotal != len(mat) or cached_faiss_sig != region_signature) and len(mat) > 0:
             try:
                 import faiss
-                norm_mat = mat.copy()
+                norm_mat = np.ascontiguousarray(mat.copy(), dtype=np.float32)
                 faiss.normalize_L2(norm_mat)
                 idx_faiss = faiss.IndexFlatIP(512)
                 idx_faiss.add(norm_mat)
@@ -175,11 +187,14 @@ class VisualRefiner:
         if getattr(self, "_cached_faiss_index", None) is not None:
             try:
                 import faiss
-                q_norm = query_vec.copy()
+                q_norm = np.ascontiguousarray(query_vec.copy(), dtype=np.float32)
+                if q_norm.ndim == 1:
+                    q_norm = q_norm.reshape(1, -1)
                 faiss.normalize_L2(q_norm)
                 D, I = self._cached_faiss_index.search(q_norm, len(mat))
                 sims = np.zeros(len(mat), dtype=np.float32)
-                sims[I[0]] = D[0]
+                valid_mask = (I[0] >= 0) & (I[0] < len(mat))
+                sims[I[0][valid_mask]] = D[0][valid_mask]
             except Exception:
                 sims = np.dot(mat, query_vec.T).squeeze(-1)
         else:

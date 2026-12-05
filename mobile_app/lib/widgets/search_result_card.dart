@@ -90,6 +90,14 @@ class SearchResultCard extends StatelessWidget {
     return TextSpan(children: spans);
   }
 
+  String _fileExtLabel() {
+    final idx = result.imageName.lastIndexOf('.');
+    if (idx != -1 && idx + 1 < result.imageName.length) {
+      return result.imageName.substring(idx + 1).toUpperCase();
+    }
+    return 'IMG';
+  }
+
   @override
   Widget build(BuildContext context) {
     final isPdf = result.imageName.toLowerCase().endsWith('.pdf');
@@ -98,13 +106,25 @@ class SearchResultCard extends StatelessWidget {
       ...result.highlightTerms,
     ];
 
-    // Format display snippet
-    String snippet = result.previewSnippet.isNotEmpty
+    // Format display snippet cleanly without showing raw "(no text detected)" noise
+    String rawPrev = result.previewSnippet.isNotEmpty
         ? result.previewSnippet
-        : result.matchedText.replaceAll('\n', ' ').trim();
+        : result.matchedText;
+    if (rawPrev.trim().toLowerCase() == '(no text detected)') {
+      rawPrev = '';
+    }
+    if (rawPrev.trim().isEmpty && result.visualSummary.isNotEmpty) {
+      rawPrev = result.visualSummary;
+    } else if (rawPrev.trim().isEmpty) {
+      rawPrev = result.matchReason ?? '';
+    }
+    String snippet = rawPrev.replaceAll('\n', ' ').trim();
     if (snippet.length > 120) {
       snippet = '${snippet.substring(0, 117)}...';
     }
+    final scorePct = result.similarityScore != null
+        ? '${(result.similarityScore! * 100).clamp(0, 100).round()}%'
+        : null;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -167,7 +187,7 @@ class SearchResultCard extends StatelessWidget {
                       Row(
                         children: [
                           Text(
-                            isPdf ? 'PDF' : 'JPG',
+                            _fileExtLabel(),
                             style: const TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.w600,
@@ -179,6 +199,24 @@ class SearchResultCard extends StatelessWidget {
                             result.searchType?.toUpperCase() ?? 'DOCUMENT',
                             style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary),
                           ),
+                          if (scorePct != null) ...[
+                            const Text(' • ', style: TextStyle(color: AppTheme.textMuted, fontSize: 11)),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: AppTheme.primary.withValues(alpha: 0.1),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                scorePct,
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTheme.primary,
+                                ),
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                       if (snippet.isNotEmpty) ...[

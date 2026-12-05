@@ -72,8 +72,11 @@ def search_by_geographic_location(
         meta = database.get_image_metadata(doc_id) or {}
         raw_exif = meta.get("exif_created_at") or ""
 
-        # Check stored GPS metadata if available in database or EXIF
-        # Synthesize fallback coordinate mapping based on document origin or extracted city
+        doc_lat = meta.get("gps_latitude")
+        doc_lon = meta.get("gps_longitude")
+        location_source = "exif_gps" if (doc_lat is not None and doc_lon is not None) else None
+
+        # Only synthesize fallback coordinates from city keyword if real EXIF GPS is absent
         text_lower = (img.get("extracted_text") or "").lower()
         doc_city = None
         for city_name in INDIAN_GEO_HUBS:
@@ -81,11 +84,9 @@ def search_by_geographic_location(
                 doc_city = city_name
                 break
 
-        doc_lat = meta.get("gps_latitude")
-        doc_lon = meta.get("gps_longitude")
-
-        if doc_lat is None and doc_city:
+        if (doc_lat is None or doc_lon is None) and doc_city:
             doc_lat, doc_lon = INDIAN_GEO_HUBS[doc_city]
+            location_source = "text_city_fallback"
 
         if doc_lat is not None and doc_lon is not None:
             dist = haversine_distance_km(center_lat, center_lon, float(doc_lat), float(doc_lon))
@@ -98,6 +99,7 @@ def search_by_geographic_location(
                     "city": doc_city.title() if doc_city else "Coordinates Match",
                     "latitude": doc_lat,
                     "longitude": doc_lon,
+                    "location_source": location_source or "unknown",
                     "date": meta.get("primary_date") or meta.get("file_modified_at"),
                 })
 
@@ -109,4 +111,8 @@ def search_by_geographic_location(
         "count": len(geo_results),
         "results": geo_results,
         "research_backing": "Paper 14 (Spatial-Temporal Image Geo-Localization)",
+        "disclaimer": (
+            "Results tagged location_source='exif_gps' use embedded EXIF GPS coordinates; "
+            "results tagged 'text_city_fallback' synthesize hub coordinates from city keywords."
+        ),
     }

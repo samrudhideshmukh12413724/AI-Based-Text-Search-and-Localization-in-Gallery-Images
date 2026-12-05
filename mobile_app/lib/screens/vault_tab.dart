@@ -1,6 +1,11 @@
 import 'package:flutter/material.dart';
+import '../models/search_result.dart';
 import '../services/api_service.dart';
+import '../services/pdf_export_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/connection_error_view.dart';
+import '../widgets/exported_pdf_banner.dart';
+import 'auth_screen.dart';
 import 'camera_scan_screen.dart';
 import 'document_detail_screen.dart';
 import 'gallery_import_screen.dart';
@@ -16,7 +21,13 @@ class _VaultTabState extends State<VaultTab> {
   final ApiService _api = ApiService();
   List<Map<String, dynamic>> _documents = [];
   bool _loading = true;
+  bool _isConnectionError = false;
+  String? _errorMessage;
   String _activeCategory = 'All';
+  bool _selectionMode = false;
+  bool _exportingMultiPdf = false;
+  SavedPdfResult? _exportedMultiPdf;
+  final Set<int> _selectedIds = {};
   final TextEditingController _filterController = TextEditingController();
 
   final List<String> _categories = [
@@ -40,17 +51,106 @@ class _VaultTabState extends State<VaultTab> {
   }
 
   Future<void> _loadVault() async {
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _isConnectionError = false;
+      _errorMessage = null;
+    });
     try {
       final list = await _api.fetchTenantDocuments();
       if (mounted) {
         setState(() {
           _documents = list;
+          _isConnectionError = false;
+          _loading = false;
+          final validIds = list.map((d) => (d['id'] as num?)?.toInt()).whereType<int>().toSet();
+          _selectedIds.removeWhere((id) => !validIds.contains(id));
+        });
+      }
+    } on AuthExpiredException catch (e) {
+      if (mounted) {
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => AuthScreen(initialNotice: e.message)),
+          (route) => false,
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isConnectionError = true;
+          _errorMessage = ApiService.cleanErrorMessage(e);
           _loading = false;
         });
       }
-    } catch (_) {
-      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _exportSelectedMultiPdf() async {
+    if (_selectedIds.isEmpty || _exportingMultiPdf) return;
+    final exportedCount = _selectedIds.length;
+    setState(() => _exportingMultiPdf = true);
+    try {
+      final bytes = await _api.exportMultiPdf(_selectedIds.toList());
+      final saved = await PdfExportService.savePdf(
+        bytes,
+        suggestedName: 'doculens_bundle_${exportedCount}_docs',
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Multi-page PDF ready ($exportedCount docs, ${saved.formattedSizeKb} KB) · Saved to ${saved.displayLocation}',
+          ),
+        ),
+      );
+      setState(() {
+        _exportedMultiPdf = saved;
+        _selectionMode = false;
+        _selectedIds.clear();
+      });
+    } on AuthExpiredException catch (e) {
+      if (mounted) {
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => AuthScreen(initialNotice: e.message)),
+          (route) => false,
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(ApiService.cleanErrorMessage(e)), backgroundColor: AppTheme.error),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _exportingMultiPdf = false);
+    }
+  }
+
+  Future<void> _openExportedMultiPdf() async {
+    final pdf = _exportedMultiPdf;
+    if (pdf == null) return;
+    try {
+      await PdfExportService.openPdf(pdf.filePath);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(ApiService.cleanErrorMessage(e)), backgroundColor: AppTheme.error),
+        );
+      }
+    }
+  }
+
+  Future<void> _shareExportedMultiPdf() async {
+    final pdf = _exportedMultiPdf;
+    if (pdf == null) return;
+    try {
+      await PdfExportService.sharePdf(pdf.filePath, title: 'Share ${pdf.fileName}');
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(ApiService.cleanErrorMessage(e)), backgroundColor: AppTheme.error),
+        );
+      }
     }
   }
 
@@ -163,7 +263,7 @@ class _VaultTabState extends State<VaultTab> {
             ),
             const SizedBox(height: 6),
 
-            // Document Count Badge
+            // Document Count & Multi-PDF Export Controls
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
               child: Row(
@@ -173,20 +273,55 @@ class _VaultTabState extends State<VaultTab> {
                     style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: AppTheme.textSecondary),
                   ),
                   const Spacer(),
-                  Text(
-                    ApiService.isLoggedIn ? 'Vault #${ApiService.currentUserId}' : 'Public Vault',
-                    style: const TextStyle(fontSize: 11.5, color: AppTheme.textMuted),
-                  ),
+                  if (_selectionMode && _selectedIds.isNotEmpty)
+                    TextButton.icon(
+                      onPressed: _exportingMultiPdf ? null : _exportSelectedMultiPdf,
+                      icon: const Icon(Icons.picture_as_pdf_outlined, size: 15),
+                      label: Text(_exportingMultiPdf ? 'Compiling...' : 'Export ${_selectedIds.length} PDF', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
+                      style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                    ),
+                  if (_filteredDocuments.isNotEmpty)
+                    TextButton(
+                      onPressed: () {
+                        setState(() {
+                          _selectionMode = !_selectionMode;
+                          if (!_selectionMode) _selectedIds.clear();
+                        });
+                      },
+                      style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                      child: Text(_selectionMode ? 'Cancel' : 'Multi PDF', style: const TextStyle(fontSize: 11.5)),
+                    ),
+                  if (!_selectionMode)
+                    Text(
+                      ApiService.vaultDisplayLabel,
+                      style: const TextStyle(fontSize: 11.5, color: AppTheme.textMuted),
+                    ),
                 ],
               ),
             ),
             const SizedBox(height: 6),
 
+            if (_exportedMultiPdf != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                child: ExportedPdfBanner(
+                  pdf: _exportedMultiPdf!,
+                  onOpen: _openExportedMultiPdf,
+                  onShare: _shareExportedMultiPdf,
+                  onDismiss: () => setState(() => _exportedMultiPdf = null),
+                ),
+              ),
+
             // Grid of Documents
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator(color: AppTheme.primary))
-                  : _filteredDocuments.isEmpty
+                  : _isConnectionError
+                      ? ConnectionErrorView(
+                          customMessage: _errorMessage,
+                          onRetry: _loadVault,
+                        )
+                      : _filteredDocuments.isEmpty
                       ? Center(
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
@@ -218,22 +353,57 @@ class _VaultTabState extends State<VaultTab> {
                           itemCount: _filteredDocuments.length,
                           itemBuilder: (context, index) {
                             final doc = _filteredDocuments[index];
+                            final docId = (doc['id'] as num?)?.toInt();
+                            final isSelected = docId != null && _selectedIds.contains(docId);
                             final name = doc['image_name'] as String? ?? 'document_${index + 1}.jpg';
                             final rawUrl = doc['image_url'] as String? ?? '';
                             final fullUrl = rawUrl.startsWith('http') ? rawUrl : '${ApiService.baseUrl}$rawUrl';
                             final text = doc['extracted_text'] as String? ?? '';
                             final isPdf = name.toLowerCase().endsWith('.pdf');
+                            final bytes = (doc['file_size_bytes'] as num?)?.toInt() ?? 0;
+                            final sizeLabel = bytes > 0
+                                ? (bytes < 1024 * 1024
+                                    ? '${(bytes / 1024).toStringAsFixed(0)} KB'
+                                    : '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB')
+                                : 'Synced';
+                            final dateVal = (doc['primary_date'] as String?) ?? '';
+                            final entities = doc['entities'] as Map<String, dynamic>?;
+                            final imgW = (doc['image_width'] as num?)?.toInt();
+                            final imgH = (doc['image_height'] as num?)?.toInt();
+                            final rawVis = (doc['visual_objects'] as List<dynamic>?) ?? const [];
+                            final visObjs = rawVis
+                                .whereType<Map<String, dynamic>>()
+                                .map(VisualObject.fromJson)
+                                .toList();
 
                             return InkWell(
                               onTap: () {
+                                if (_selectionMode && docId != null) {
+                                  setState(() {
+                                    if (isSelected) {
+                                      _selectedIds.remove(docId);
+                                    } else {
+                                      _selectedIds.add(docId);
+                                    }
+                                  });
+                                  return;
+                                }
                                 Navigator.of(context).push(
                                   MaterialPageRoute(
                                     builder: (_) => DocumentDetailScreen(
+                                      imageId: docId,
                                       title: name,
                                       imageUrl: fullUrl,
                                       extractedText: text,
+                                      qrPayload: doc['qr_payload'] as String?,
+                                      visualObjects: visObjs,
+                                      entities: entities,
                                       fileType: isPdf ? 'PDF' : 'IMAGE',
-                                      date: 'Indexed',
+                                      fileSize: sizeLabel,
+                                      date: dateVal.isNotEmpty ? dateVal : 'Indexed',
+                                      imageWidth: imgW,
+                                      imageHeight: imgH,
+                                      onDeleted: _loadVault,
                                     ),
                                   ),
                                 );
@@ -243,7 +413,10 @@ class _VaultTabState extends State<VaultTab> {
                                 decoration: BoxDecoration(
                                   color: Colors.white,
                                   borderRadius: BorderRadius.circular(16),
-                                  border: Border.all(color: AppTheme.border),
+                                  border: Border.all(
+                                    color: isSelected ? AppTheme.primary : AppTheme.border,
+                                    width: isSelected ? 2 : 1,
+                                  ),
                                   boxShadow: [
                                     BoxShadow(
                                       color: Colors.black.withValues(alpha: 0.02),

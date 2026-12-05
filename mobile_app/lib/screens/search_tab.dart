@@ -4,6 +4,7 @@ import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/connection_error_view.dart';
 import '../widgets/search_result_card.dart';
+import 'auth_screen.dart';
 import 'document_detail_screen.dart';
 
 class SearchTab extends StatefulWidget {
@@ -23,6 +24,7 @@ class _SearchTabState extends State<SearchTab> {
   bool _loading = false;
   String? _errorMessage;
   bool _isConnectionError = false;
+  bool _isServerError = false;
   String _activeFilter = 'All Files'; // 'All Files', 'Text', 'Images', 'QR & Barcode'
 
   @override
@@ -53,10 +55,13 @@ class _SearchTabState extends State<SearchTab> {
       _loading = true;
       _errorMessage = null;
       _isConnectionError = false;
+      _isServerError = false;
     });
 
     try {
-      final res = await _api.search(cleanQuery);
+      final res = _activeFilter == 'Visual AI'
+          ? await _api.searchVisualRegions(cleanQuery)
+          : await _api.search(cleanQuery);
       if (mounted) {
         setState(() {
           _allResults = res.results;
@@ -65,12 +70,28 @@ class _SearchTabState extends State<SearchTab> {
           }
         });
       }
+    } on AuthExpiredException catch (e) {
+      if (mounted) {
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => AuthScreen(initialNotice: e.message)),
+          (route) => false,
+        );
+      }
+    } on BackendConnectionException catch (e) {
+      if (mounted) {
+        setState(() {
+          _isConnectionError = true;
+          _isServerError = false;
+          _errorMessage = e.message;
+          _allResults = [];
+        });
+      }
     } catch (e) {
       if (mounted) {
-        final err = e.toString();
         setState(() {
-          _isConnectionError = err.contains('Unreachable') || err.contains('SocketException') || err.contains('Connection');
-          _errorMessage = err.replaceAll('Exception: ', '');
+          _isConnectionError = false;
+          _isServerError = true;
+          _errorMessage = ApiService.cleanErrorMessage(e);
           _allResults = [];
         });
       }
@@ -92,7 +113,18 @@ class _SearchTabState extends State<SearchTab> {
     if (_activeFilter == 'QR & Barcode') {
       return _allResults.where((r) => r.qrPayload.isNotEmpty || r.visualObjects.any((v) => v.type == 'qr_code')).toList();
     }
+    if (_activeFilter == 'Visual AI') {
+      return _allResults.where((r) => r.searchType == 'visual' || r.searchType == 'multimodal' || r.hasVisualObjects).toList();
+    }
     return _allResults;
+  }
+
+  String _formatFileSize(int bytes) {
+    if (bytes <= 0) return 'Size unknown';
+    if (bytes < 1024 * 1024) {
+      return '${(bytes / 1024).toStringAsFixed(0)} KB';
+    }
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
   }
 
   void _openDetail(SearchResult result) {
@@ -100,14 +132,25 @@ class _SearchTabState extends State<SearchTab> {
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => DocumentDetailScreen(
+          imageId: result.id > 0 ? result.id : null,
           title: result.imageName,
           imageUrl: result.imageUrl,
           extractedText: result.matchedText,
+          qrPayload: result.qrPayload,
           visualObjects: result.visualObjects,
           entities: result.entities,
           fileType: isPdf ? 'PDF DOCUMENT' : 'IMAGE',
-          fileSize: '2.1 MB',
-          date: 'Indexed',
+          fileSize: _formatFileSize(result.fileSizeBytes),
+          date: result.primaryDate.isNotEmpty ? result.primaryDate : 'Indexed',
+          imageWidth: result.imageWidth > 0 ? result.imageWidth : null,
+          imageHeight: result.imageHeight > 0 ? result.imageHeight : null,
+          onDeleted: () {
+            if (mounted) {
+              setState(() {
+                _allResults.removeWhere((r) => r.id == result.id);
+              });
+            }
+          },
         ),
       ),
     );
@@ -133,6 +176,7 @@ class _SearchTabState extends State<SearchTab> {
                           controller: _searchController,
                           style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: AppTheme.textPrimary),
                           textInputAction: TextInputAction.search,
+                          onChanged: (_) => setState(() {}),
                           onSubmitted: (q) => _performSearch(q),
                           decoration: InputDecoration(
                             hintText: 'Search text, documents, or QR...',
@@ -145,6 +189,8 @@ class _SearchTabState extends State<SearchTab> {
                                       setState(() {
                                         _allResults = [];
                                         _errorMessage = null;
+                                        _isConnectionError = false;
+                                        _isServerError = false;
                                       });
                                     },
                                   )
@@ -187,6 +233,7 @@ class _SearchTabState extends State<SearchTab> {
                         _buildFilterPill('Text'),
                         _buildFilterPill('Images'),
                         _buildFilterPill('QR & Barcode'),
+                        _buildFilterPill('Visual AI'),
                       ],
                     ),
                   ),
@@ -209,10 +256,47 @@ class _SearchTabState extends State<SearchTab> {
                     )
                   : _isConnectionError
                       ? ConnectionErrorView(
+                          customMessage: _errorMessage,
                           onRetry: () => _performSearch(_searchController.text),
-                          onContinueOffline: () => setState(() => _isConnectionError = false),
                         )
-                      : _filteredResults.isNotEmpty
+                      : _isServerError
+                          ? Center(
+                              child: Padding(
+                                padding: const EdgeInsets.all(24),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.error_outline_rounded,
+                                      size: 48,
+                                      color: Color(0xFFDC2626),
+                                    ),
+                                    const SizedBox(height: 12),
+                                    const Text(
+                                      'Search Error',
+                                      style: TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w700,
+                                        color: AppTheme.textPrimary,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      _errorMessage ?? 'Search failed on the server.',
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary),
+                                    ),
+                                    const SizedBox(height: 16),
+                                    ElevatedButton.icon(
+                                      onPressed: () => _performSearch(_searchController.text),
+                                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                                      label: const Text('Retry'),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            )
+                          : _filteredResults.isNotEmpty
                           ? ListView.builder(
                               padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
                               itemCount: _filteredResults.length,
@@ -268,7 +352,13 @@ class _SearchTabState extends State<SearchTab> {
     return Padding(
       padding: const EdgeInsets.only(right: 8),
       child: GestureDetector(
-        onTap: () => setState(() => _activeFilter = title),
+        onTap: () {
+          setState(() => _activeFilter = title);
+          final q = _searchController.text.trim();
+          if (title == 'Visual AI' && q.isNotEmpty) {
+            _performSearch(q);
+          }
+        },
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
           decoration: BoxDecoration(

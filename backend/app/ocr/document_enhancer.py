@@ -25,8 +25,10 @@ def order_points(pts: np.ndarray) -> np.ndarray:
     return rect
 
 
-def four_point_transform(image: np.ndarray, pts: np.ndarray) -> np.ndarray:
-    """Applies 4-point homography transform to flatten angled documents."""
+def four_point_transform_with_matrix(
+    image: np.ndarray, pts: np.ndarray
+) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+    """Applies 4-point homography transform and returns (warped_image, inverse_homography)."""
     rect = order_points(pts)
     (tl, tr, br, bl) = rect
 
@@ -40,7 +42,7 @@ def four_point_transform(image: np.ndarray, pts: np.ndarray) -> np.ndarray:
 
     # Guard against invalid dimensions
     if max_w < 50 or max_h < 50:
-        return image
+        return image, None
 
     dst = np.array([
         [0, 0],
@@ -51,15 +53,21 @@ def four_point_transform(image: np.ndarray, pts: np.ndarray) -> np.ndarray:
 
     matrix = cv2.getPerspectiveTransform(rect, dst)
     warped = cv2.warpPerspective(image, matrix, (max_w, max_h))
+    try:
+        inv_matrix = np.linalg.inv(matrix)
+    except np.linalg.LinAlgError:
+        inv_matrix = None
+    return warped, inv_matrix
+
+
+def four_point_transform(image: np.ndarray, pts: np.ndarray) -> np.ndarray:
+    """Applies 4-point homography transform to flatten angled documents."""
+    warped, _ = four_point_transform_with_matrix(image, pts)
     return warped
 
 
-def auto_dewarp_document(image_cv: np.ndarray) -> Tuple[np.ndarray, bool]:
-    """
-    Detects paper boundaries against a background (desk, table, cloth)
-    and straightens perspective.
-    Returns: (dewarped_image, was_dewarped)
-    """
+def _auto_dewarp_with_inverse(image_cv: np.ndarray) -> Tuple[np.ndarray, bool, Optional[np.ndarray]]:
+    """Detects paper boundaries and returns (dewarped_image, was_dewarped, inv_homography)."""
     H, W = image_cv.shape[:2]
     # Resize temporarily for fast contour detection
     ratio = H / 500.0
@@ -83,16 +91,27 @@ def auto_dewarp_document(image_cv: np.ndarray) -> Tuple[np.ndarray, bool]:
         approx = cv2.approxPolyDP(c, 0.02 * peri, True)
         area = cv2.contourArea(c)
 
-        # Document must have 4 corners and occupy between 15% and 92% of the frame
+        # Document must have 4 corners and occupy between 15% and 95% of the frame
         if len(approx) == 4 and (w_scaled * h_scaled * 0.15) <= area <= (w_scaled * h_scaled * 0.95):
             pts = approx.reshape(4, 2) * ratio
             try:
-                dewarped = four_point_transform(image_cv, pts)
-                return dewarped, True
+                dewarped, inv_h = four_point_transform_with_matrix(image_cv, pts)
+                if inv_h is not None:
+                    return dewarped, True, inv_h
             except Exception:
                 pass
 
-    return image_cv, False
+    return image_cv, False, None
+
+
+def auto_dewarp_document(image_cv: np.ndarray) -> Tuple[np.ndarray, bool]:
+    """
+    Detects paper boundaries against a background (desk, table, cloth)
+    and straightens perspective.
+    Returns: (dewarped_image, was_dewarped)
+    """
+    dewarped, was_dewarped, _ = _auto_dewarp_with_inverse(image_cv)
+    return dewarped, was_dewarped
 
 
 def shadow_removal_and_enhancement(image_cv: np.ndarray) -> np.ndarray:
@@ -145,13 +164,14 @@ def shadow_removal_and_enhancement(image_cv: np.ndarray) -> np.ndarray:
 def enhance_document_pipeline(image_cv: np.ndarray) -> Tuple[np.ndarray, dict]:
     """
     Combined document preprocessing pipeline:
-    1. Automatic 4-point perspective dewarping.
+    1. Automatic 4-point perspective dewarping (recording inverse homography).
     2. Shadow removal and Magic Color contrast enhancement.
     """
-    dewarped, was_dewarped = auto_dewarp_document(image_cv)
+    dewarped, was_dewarped, inv_homography = _auto_dewarp_with_inverse(image_cv)
     enhanced = shadow_removal_and_enhancement(dewarped)
     return enhanced, {
         "perspective_dewarped": was_dewarped,
+        "inv_homography": inv_homography,
         "shadow_removal_applied": True,
         "magic_color_enhanced": True,
     }

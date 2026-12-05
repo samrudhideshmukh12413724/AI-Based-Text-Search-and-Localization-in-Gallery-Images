@@ -16,9 +16,57 @@ from typing import Dict, Any, Optional
 from PIL import Image, ExifTags
 
 
+def _dms_to_decimal(dms_tuple: Any, ref: Any) -> Optional[float]:
+    """Converts EXIF DMS rational triplets and N/S/E/W ref to signed decimal degrees."""
+    try:
+        if not dms_tuple or len(dms_tuple) != 3:
+            return None
+
+        def _to_float(v: Any) -> float:
+            if isinstance(v, (tuple, list)) and len(v) == 2:
+                return float(v[0]) / float(v[1]) if float(v[1]) != 0 else 0.0
+            return float(v)
+
+        deg = _to_float(dms_tuple[0])
+        minutes = _to_float(dms_tuple[1])
+        seconds = _to_float(dms_tuple[2])
+        dec = deg + (minutes / 60.0) + (seconds / 3600.0)
+        ref_str = str(ref or "").strip().upper()
+        if ref_str in ("S", "W"):
+            dec = -abs(dec)
+        elif ref_str in ("N", "E"):
+            dec = abs(dec)
+        return round(dec, 6)
+    except Exception:
+        return None
+
+
+def _extract_exif_gps(exif_data: Any) -> tuple[Optional[float], Optional[float]]:
+    """Extracts signed (latitude, longitude) from EXIF GPSInfo IFD (tag 34853)."""
+    try:
+        gps_ifd = None
+        if hasattr(exif_data, "get_ifd"):
+            try:
+                gps_ifd = exif_data.get_ifd(34853)
+            except Exception:
+                gps_ifd = None
+        if not gps_ifd and 34853 in exif_data and isinstance(exif_data[34853], dict):
+            gps_ifd = exif_data[34853]
+        if not gps_ifd or not isinstance(gps_ifd, dict):
+            return None, None
+
+        lat = _dms_to_decimal(gps_ifd.get(2), gps_ifd.get(1))
+        lon = _dms_to_decimal(gps_ifd.get(4), gps_ifd.get(3))
+        if lat is not None and lon is not None and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+            return lat, lon
+    except Exception:
+        pass
+    return None, None
+
+
 def extract_image_metadata(image_path: str | Path, entities: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """
-    Extracts comprehensive technical, EXIF, and resolved temporal metadata from an image.
+    Extracts comprehensive technical, EXIF (date + GPS), and resolved temporal metadata from an image.
     """
     path = Path(image_path)
     if not path.exists():
@@ -30,6 +78,8 @@ def extract_image_metadata(image_path: str | Path, entities: Optional[Dict[str, 
             "file_modified_at": "",
             "exif_created_at": "",
             "primary_date": "",
+            "gps_latitude": None,
+            "gps_longitude": None,
         }
 
     # 1. File stats
@@ -42,6 +92,8 @@ def extract_image_metadata(image_path: str | Path, entities: Optional[Dict[str, 
     height = 0
     img_fmt = ""
     exif_date = ""
+    gps_latitude: Optional[float] = None
+    gps_longitude: Optional[float] = None
 
     try:
         with Image.open(path) as img:
@@ -63,6 +115,7 @@ def extract_image_metadata(image_path: str | Path, entities: Optional[Dict[str, 
                                 if len(iso_d) == 10:
                                     exif_date = iso_d
                                     break
+                    gps_latitude, gps_longitude = _extract_exif_gps(exif_data)
             except Exception:
                 pass
     except Exception:
@@ -88,4 +141,6 @@ def extract_image_metadata(image_path: str | Path, entities: Optional[Dict[str, 
         "file_modified_at": file_mod,
         "exif_created_at": exif_date,
         "primary_date": primary_date,
+        "gps_latitude": gps_latitude,
+        "gps_longitude": gps_longitude,
     }

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="pdf_exports_cache" path="exports/" />
+    <files-path name="pdf_exports_files" path="exports/" />
+    <external-files-path name="pdf_exports_external" path="Download/" />
+</paths>

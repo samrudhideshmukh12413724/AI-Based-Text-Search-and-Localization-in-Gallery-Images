@@ -17,15 +17,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app import database
 
-# Blacklist of common English / OCR words that must never be treated as valid IDs
-DISALLOWED_ID_VALUES: Set[str] = {
-    "APEX", "ENTITY", "ENTITYCARD", "IDENTITY", "CARD", "STUDENT", "CANDIDATE",
-    "FORM", "NAME", "PROCESS", "DATE", "EXAM", "CENTER", "PORTAL", "COPY",
-    "APPLICANT", "VERIFICATION", "APPLICATION", "REGISTRAR", "COUNCIL",
-    "DIRECTED", "ACADEMIC", "UNIVERSITY", "NOTICE", "EROF", "ROLLEROF",
-    "NULL", "NONE", "UNKNOWN", "TEST", "UNDEFINED", "STUDENTIDENTITYCARD",
-    "IDENTITYCARD", "SIGNATURE", "OFFICE", "COLLEGE", "INSTITUTE", "PRINCIPAL",
-}
+from datetime import datetime
 
 # Generic / shared email prefixes to reject
 GENERIC_EMAIL_PREFIXES: Set[str] = {
@@ -38,13 +30,100 @@ INVALID_PHONE_PREFIXES: Tuple[str, ...] = (
     "1800", "1947", "112", "100", "101", "108",
 )
 
-# Regex to verify if an identifier contains at least one digit
-CONTAINS_DIGIT = re.compile(r"\d")
+# -----------------------------------------------------------------------------
+# Algorithmic Checksum Validation Engines (Verhoeff & Luhn)
+# -----------------------------------------------------------------------------
+_VERHOEFF_D = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    [1, 2, 3, 4, 0, 6, 7, 8, 9, 5],
+    [2, 3, 4, 0, 1, 7, 8, 9, 5, 6],
+    [3, 4, 0, 1, 2, 8, 9, 5, 6, 7],
+    [4, 0, 1, 2, 3, 9, 5, 6, 7, 8],
+    [5, 9, 8, 7, 6, 0, 4, 3, 2, 1],
+    [6, 5, 9, 8, 7, 1, 0, 4, 3, 2],
+    [7, 6, 5, 9, 8, 2, 1, 0, 4, 3],
+    [8, 7, 6, 5, 9, 3, 2, 1, 0, 4],
+    [9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
+]
 
-# Standalone 4-digit calendar years
-CALENDAR_YEARS: Set[str] = {
-    "2020", "2021", "2022", "2023", "2024", "2025", "2026", "2027", "2028", "2029", "2030"
-}
+_VERHOEFF_P = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    [1, 5, 7, 6, 2, 8, 3, 0, 9, 4],
+    [5, 8, 0, 3, 7, 9, 6, 1, 4, 2],
+    [8, 9, 1, 6, 0, 4, 3, 5, 2, 7],
+    [9, 4, 5, 3, 1, 2, 6, 8, 7, 0],
+    [4, 2, 8, 6, 5, 7, 3, 9, 0, 1],
+    [2, 7, 9, 3, 8, 0, 6, 4, 1, 5],
+    [7, 0, 4, 6, 9, 1, 3, 2, 5, 8],
+]
+
+
+def validate_verhoeff(number_str: str, require_12_digits: bool = False) -> bool:
+    """Validates UIDAI Aadhaar or general number checksum using Verhoeff algorithm on dihedral group D5."""
+    digits = [int(c) for c in number_str if c.isdigit()]
+    if not digits:
+        return False
+    if require_12_digits and len(digits) != 12:
+        return False
+    c = 0
+    for i, item in enumerate(reversed(digits)):
+        c = _VERHOEFF_D[c][_VERHOEFF_P[i % 8][item]]
+    return c == 0
+
+
+def validate_luhn(number_str: str) -> bool:
+    """Validates card or payment identifiers via the Luhn mod-10 formula."""
+    digits = [int(c) for c in number_str if c.isdigit()]
+    if len(digits) < 2:
+        return False
+    checksum = 0
+    for i, d in enumerate(reversed(digits)):
+        if i % 2 == 1:
+            doubled = d * 2
+            checksum += doubled - 9 if doubled > 9 else doubled
+        else:
+            checksum += d
+    return checksum % 10 == 0
+
+
+def validate_pan(pan_str: str) -> bool:
+    """Validates Indian Income Tax Permanent Account Number (PAN) structure."""
+    clean = pan_str.strip().upper()
+    if len(clean) != 10:
+        return False
+    # 4th char must denote taxpayer category (Person, Company, HUF, Firm, Trust, etc.)
+    return bool(re.match(r"^[A-Z]{3}[PCHFATBLJG][A-Z]\d{4}[A-Z]$", clean))
+
+
+def is_calendar_year(val: str) -> bool:
+    """Dynamically determines if a 4-digit token represents a standalone calendar year."""
+    if val.isdigit() and len(val) == 4:
+        y = int(val)
+        current_year = datetime.now().year
+        return 1900 <= y <= (current_year + 10)
+    return False
+
+
+def is_valid_identifier_token(val: str) -> bool:
+    """
+    Algorithmic identifier validation replacing static keyword blacklists.
+    Rejects pure English words, repeating digits, and calendar years.
+    """
+    chars_to_strip = '.,;:"\'#*- \t\n'
+    clean = val.strip(chars_to_strip)
+    if len(clean) < 3 or len(clean) > 40:
+        return False
+    # Valid tracking IDs have numbers (Roll No, Application ID, Invoice Ref, Challan)
+    if not re.search(r"\d", clean):
+        return False
+    # Dynamic calendar year exclusion (invariance to 2020-2030 bounds)
+    if is_calendar_year(clean):
+        return False
+    # Digit repetition check (e.g. 00000000, 111111)
+    digits_only = re.sub(r"\D", "", clean)
+    if len(digits_only) >= 4 and len(set(digits_only)) == 1:
+        return False
+    return True
 
 
 def are_duplicates(img_a: Dict[str, Any], img_b: Dict[str, Any]) -> bool:
@@ -181,23 +260,10 @@ def extract_strong_identifiers(entities: Dict[str, Any]) -> List[Dict[str, Any]]
         raw_val = str(id_item.get("value", "")).strip(".,;:\"'#*- \t\n")
         raw_type = str(id_item.get("type", "")).strip()
 
-        # Strict checks against weak tokens:
-        # A. Length must be >= 3
-        if len(raw_val) < 3:
+        # Algorithmic validation replacing static blacklists
+        if not is_valid_identifier_token(raw_val):
             continue
-
-        # B. Must contain at least one digit (prevents English words like APEX, Candidate, erof)
-        if not CONTAINS_DIGIT.search(raw_val):
-            continue
-
-        # C. Must not be a standalone calendar year
-        if raw_val in CALENDAR_YEARS:
-            continue
-
-        # D. Must not match disallowed blacklisted tokens
         val_upper = raw_val.upper()
-        if val_upper in DISALLOWED_ID_VALUES:
-            continue
 
         # E. Map to specific explainable relationship type
         type_lower = raw_type.lower()

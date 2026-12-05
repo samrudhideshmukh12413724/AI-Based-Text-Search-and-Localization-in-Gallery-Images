@@ -2,62 +2,200 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/search_result.dart';
 
-class ApiService {
-  // Live AWS EC2 Cloud Server (Runs 24/7 on AWS Free Tier, accessible anywhere on 4G/5G/Wi-Fi)
-  static const String defaultLiveTunnelUrl = 'http://23.20.73.86:8000';
+class ApiException implements Exception {
+  final String message;
+  final int? statusCode;
+  final bool isAuthError;
+  final bool isConnectionError;
+  final bool isTimeout;
 
-  // Primary active URL for physical phone, cloud, and web/USB reverse
+  const ApiException(
+    this.message, {
+    this.statusCode,
+    this.isAuthError = false,
+    this.isConnectionError = false,
+    this.isTimeout = false,
+  });
+
+  @override
+  String toString() => message;
+}
+
+class AuthExpiredException extends ApiException {
+  const AuthExpiredException([
+    super.message = 'Your session has expired. Please sign in again.',
+  ]) : super(statusCode: 401, isAuthError: true);
+}
+
+class BackendConnectionException extends ApiException {
+  const BackendConnectionException(
+    super.message, {
+    super.statusCode,
+    super.isTimeout = false,
+  }) : super(isConnectionError: true);
+}
+
+enum SessionRestoreStatus {
+  authenticated,
+  unauthenticated,
+  expiredOrInvalid,
+  serverUnreachable,
+}
+
+class SessionRestoreResult {
+  final SessionRestoreStatus status;
+  final String? message;
+
+  const SessionRestoreResult(this.status, [this.message]);
+}
+
+class ApiService {
+  // Live AWS EC2 Elastic IP Cloud Server fallback (when no custom server URL is configured)
+  static const String defaultLiveTunnelUrl = 'http://98.94.207.213:8000';
+
+  static const String _prefCustomIpKey = 'doculens_custom_ip';
+  static const String _prefGuestSessionKey = 'doculens_guest_session_id';
+  static const String _secureJwtKey = 'doculens_auth_jwt';
+
+  static FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
+
+  @visibleForTesting
+  static http.Client? testHttpClient;
+
+  @visibleForTesting
+  static void setSecureStorageForTesting(FlutterSecureStorage storage) {
+    _secureStorage = storage;
+  }
+
+  // Primary active URL for physical phone, cloud, and web/local development
   static String _activeBaseUrl = kIsWeb ? 'http://127.0.0.1:8000' : defaultLiveTunnelUrl;
   static String? customIp;
 
-  // Multi-User Tenant Authentication State
+  // Multi-User Tenant Authentication State (token persisted in FlutterSecureStorage)
   static String? authToken;
   static Map<String, dynamic>? currentUser;
   static String? _guestSessionId;
 
-  static bool get isLoggedIn => authToken != null && authToken!.isNotEmpty;
-  static String get currentUsername => currentUser?['username'] as String? ?? 'Guest Vault';
-  static int get currentUserId => currentUser?['id'] as int? ?? 1;
-  static bool get isCurrentUserAdmin => currentUser?['is_admin'] as bool? ?? false;
+  // Live backend health status tracked from actual /health checks
+  static bool? lastConnectionOk;
+  static String? lastConnectionError;
 
-  /// Initialize API service state from SharedPreferences on app launch.
+  static bool get isLoggedIn => authToken != null && authToken!.isNotEmpty;
+  static bool get isGuestMode => !isLoggedIn;
+  static int get currentUserId =>
+      isLoggedIn ? ((currentUser?['id'] as num?)?.toInt() ?? -1) : -1;
+  static bool get hasAuthenticatedUserId => isLoggedIn && currentUserId > 0;
+  static String get currentUsername =>
+      isLoggedIn ? (currentUser?['username'] as String? ?? 'Signed In User') : 'Guest Vault';
+  static bool get isCurrentUserAdmin =>
+      isLoggedIn && (currentUser?['is_admin'] as bool? ?? false);
+  static String get vaultDisplayLabel => isLoggedIn
+      ? (currentUserId > 0 ? 'Vault #$currentUserId' : 'Authenticated Vault')
+      : 'Isolated Guest Vault';
+
+  static http.Client get _client => testHttpClient ?? http.Client();
+
+  static void _closeClient(http.Client client) {
+    if (testHttpClient == null) {
+      client.close();
+    }
+  }
+
+  static void _clearImageCacheSafely() {
+    try {
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
+    } catch (_) {
+      // Safe no-op in pure unit tests where WidgetsBinding is not initialized.
+    }
+  }
+
+  @visibleForTesting
+  static Future<void> resetStateForTesting() async {
+    authToken = null;
+    currentUser = null;
+    _guestSessionId = null;
+    customIp = null;
+    _activeBaseUrl = kIsWeb ? 'http://127.0.0.1:8000' : defaultLiveTunnelUrl;
+    lastConnectionOk = null;
+    lastConnectionError = null;
+  }
+
+  /// Initialize API service state from SharedPreferences and FlutterSecureStorage on launch.
   static Future<void> init() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final savedUrl = prefs.getString('doculens_custom_ip');
+      final savedUrl = prefs.getString(_prefCustomIpKey);
       if (savedUrl != null && savedUrl.trim().isNotEmpty) {
-        setCustomIp(savedUrl);
+        setCustomIp(savedUrl, persist: false);
       }
+    } catch (_) {}
+
+    await getGuestSessionId();
+
+    try {
+      final storedToken = await _secureStorage.read(key: _secureJwtKey);
+      if (storedToken != null && storedToken.trim().isNotEmpty) {
+        authToken = storedToken.trim();
+      } else {
+        authToken = null;
+      }
+    } catch (_) {
+      authToken = null;
+    }
+  }
+
+  static Future<void> _saveToken(String token) async {
+    authToken = token;
+    try {
+      await _secureStorage.write(key: _secureJwtKey, value: token);
     } catch (_) {}
   }
 
+  static Future<void> _deleteToken() async {
+    authToken = null;
+    currentUser = null;
+    try {
+      await _secureStorage.delete(key: _secureJwtKey);
+    } catch (_) {}
+  }
+
+  /// Clears active user credentials, JWT secure storage, and decoded image cache.
+  /// Preserves the device's isolated X-Guest-Session-ID cleanly.
+  Future<void> clearInvalidSession() async {
+    await _deleteToken();
+    _clearImageCacheSafely();
+  }
+
   /// Retrieves or generates a stable, client-specific Guest Session UUID.
-  /// Persisted in SharedPreferences so this device's guest vault is completely isolated from other devices.
+  /// Persisted in SharedPreferences so this device's guest vault is isolated from other devices.
   static Future<String> getGuestSessionId() async {
     if (_guestSessionId != null && _guestSessionId!.isNotEmpty) {
       return _guestSessionId!;
     }
     try {
       final prefs = await SharedPreferences.getInstance();
-      String? stored = prefs.getString('doculens_guest_session_id');
+      String? stored = prefs.getString(_prefGuestSessionKey);
       if (stored == null || stored.isEmpty) {
         final rand = Random.secure();
         final bytes = List<int>.generate(16, (_) => rand.nextInt(256));
         stored = 'guest_${bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
-        await prefs.setString('doculens_guest_session_id', stored);
+        await prefs.setString(_prefGuestSessionKey, stored);
       }
       _guestSessionId = stored;
       return stored;
     } catch (_) {
-      if (_guestSessionId == null) {
-        final rand = Random();
+      if (_guestSessionId == null || _guestSessionId!.isEmpty) {
+        final rand = Random.secure();
         final bytes = List<int>.generate(16, (_) => rand.nextInt(256));
         _guestSessionId = 'guest_${bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
       }
@@ -65,10 +203,10 @@ class ApiService {
     }
   }
 
-  /// Synchronous accessor for headers, using initialized or deterministic device session token.
+  /// Synchronous accessor for headers, using initialized or secure device session token.
   static String get syncGuestSessionId {
     if (_guestSessionId == null || _guestSessionId!.isEmpty) {
-      final rand = Random();
+      final rand = Random.secure();
       final bytes = List<int>.generate(16, (_) => rand.nextInt(256));
       _guestSessionId = 'guest_${bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
     }
@@ -90,67 +228,213 @@ class ApiService {
     final list = <String>[];
     if (customIp != null && customIp!.isNotEmpty) {
       list.add(_activeBaseUrl);
-    }
-    // 1. Live Public AWS Cloud Server (Runs 24/7 on AWS Free Tier, accessible anywhere on 4G/5G/Wi-Fi)
-    if (!list.contains(defaultLiveTunnelUrl)) {
-      list.add(defaultLiveTunnelUrl);
+      return list;
     }
     if (kIsWeb) {
-      if (!list.contains('http://127.0.0.1:8000')) list.add('http://127.0.0.1:8000');
-      if (!list.contains('http://localhost:8000')) list.add('http://localhost:8000');
+      list.add('http://127.0.0.1:8000');
+      list.add('http://localhost:8000');
+    }
+    if (!list.contains(defaultLiveTunnelUrl)) {
+      list.add(defaultLiveTunnelUrl);
     }
     return list;
   }
 
   static String get baseUrl => _activeBaseUrl;
 
-  static void setCustomIp(String ip) {
-    customIp = ip.trim();
-    if (customIp!.isNotEmpty) {
-      String clean = customIp!.replaceAll('.8000', '');
-      clean = clean.replaceAll(RegExp(r'/+$'), '');
-      if (clean.startsWith('http://') || clean.startsWith('https://')) {
-        _activeBaseUrl = clean;
-      } else if (clean.contains('trycloudflare.com') ||
-                 clean.contains('ngrok') ||
-                 clean.contains('hf.space') ||
-                 clean.contains('.com') ||
-                 clean.contains('.app')) {
-        _activeBaseUrl = 'https://$clean';
-      } else {
-        if (!clean.startsWith('http://')) {
-          clean = 'http://$clean';
-        }
-        final uri = Uri.tryParse(clean);
-        if (uri != null && uri.hasPort) {
-          _activeBaseUrl = clean;
-        } else {
-          _activeBaseUrl = clean.endsWith(':8000') ? clean : '$clean:8000';
-        }
+  static void setCustomIp(String ip, {bool persist = true}) {
+    final trimmed = ip.trim();
+    if (trimmed.isEmpty) {
+      customIp = null;
+      _activeBaseUrl = kIsWeb ? 'http://127.0.0.1:8000' : defaultLiveTunnelUrl;
+      if (persist) {
+        SharedPreferences.getInstance().then((prefs) {
+          prefs.remove(_prefCustomIpKey);
+        }).catchError((_) {});
       }
-      _activeBaseUrl = _activeBaseUrl.replaceAll(RegExp(r'/+$'), '');
+      return;
+    }
+
+    customIp = trimmed;
+    String clean = trimmed.replaceAll(RegExp(r'/+$'), '');
+    if (clean.startsWith('http://') || clean.startsWith('https://')) {
+      _activeBaseUrl = clean;
+    } else if (clean.contains('trycloudflare.com') ||
+        clean.contains('ngrok') ||
+        clean.contains('hf.space') ||
+        clean.contains('.com') ||
+        clean.contains('.app')) {
+      _activeBaseUrl = 'https://$clean';
+    } else {
+      clean = 'http://$clean';
+      final uri = Uri.tryParse(clean);
+      if (uri != null && uri.hasPort) {
+        _activeBaseUrl = clean;
+      } else {
+        _activeBaseUrl = '$clean:8000';
+      }
+    }
+    _activeBaseUrl = _activeBaseUrl.replaceAll(RegExp(r'/+$'), '');
+
+    if (persist) {
       SharedPreferences.getInstance().then((prefs) {
-        prefs.setString('doculens_custom_ip', _activeBaseUrl);
+        prefs.setString(_prefCustomIpKey, _activeBaseUrl);
       }).catchError((_) {});
     }
   }
 
-  /// Automatically probe candidate URLs to find an active server connection.
-  Future<String> findWorkingBaseUrl() async {
-    for (final url in candidateUrls) {
-      try {
-        final res = await http.get(Uri.parse('$url/health')).timeout(const Duration(milliseconds: 1800));
-        final body = res.body.trim();
-        // Verify response is HTTP 200 AND is NOT an HTML captive portal / router landing page
-        if (res.statusCode == 200 && !body.startsWith('<') && !body.startsWith('<!DOCTYPE')) {
-          _activeBaseUrl = url;
-          return url;
+  static Future<bool> _probeHealthUrl(String url, {Duration timeout = const Duration(seconds: 3)}) async {
+    final client = _client;
+    try {
+      final res = await client.get(Uri.parse('$url/health')).timeout(timeout);
+      final body = res.body.trim();
+      if (res.statusCode == 200 &&
+          body.isNotEmpty &&
+          !body.startsWith('<') &&
+          !body.startsWith('<!DOCTYPE')) {
+        try {
+          final decoded = jsonDecode(body);
+          if (decoded is Map<String, dynamic> && decoded['status'] == 'ok') {
+            return true;
+          }
+        } catch (_) {
+          return false;
         }
-      } catch (_) {
-        // Try next candidate
+      }
+      return false;
+    } finally {
+      _closeClient(client);
+    }
+  }
+
+  /// Probe candidate /health endpoints and throw BackendConnectionException if unreachable.
+  Future<String> findWorkingBaseUrl({Duration timeout = const Duration(seconds: 3)}) async {
+    Object? lastErr;
+    bool timedOut = false;
+
+    for (final url in candidateUrls) {
+      final client = _client;
+      try {
+        final res = await client.get(Uri.parse('$url/health')).timeout(timeout);
+        final body = res.body.trim();
+        if (res.statusCode == 200 &&
+            body.isNotEmpty &&
+            !body.startsWith('<') &&
+            !body.startsWith('<!DOCTYPE')) {
+          final decoded = jsonDecode(body);
+          if (decoded is Map<String, dynamic> && decoded['status'] == 'ok') {
+            _activeBaseUrl = url;
+            lastConnectionOk = true;
+            lastConnectionError = null;
+            return url;
+          }
+        }
+        lastErr = 'HTTP ${res.statusCode} from $url/health';
+      } on TimeoutException catch (e) {
+        timedOut = true;
+        lastErr = e;
+      } catch (e) {
+        lastErr = e;
+      } finally {
+        _closeClient(client);
       }
     }
-    return _activeBaseUrl;
+
+    lastConnectionOk = false;
+    final msg = timedOut
+        ? 'Connection timed out while contacting backend server.'
+        : 'Backend server is unreachable. ${cleanErrorMessage(lastErr ?? '', 'Check server URL and network.')}';
+    lastConnectionError = msg;
+    throw BackendConnectionException(msg, isTimeout: timedOut);
+  }
+
+  /// Check a single explicit URL without falling back to default servers.
+  Future<bool> checkHealthForUrl(String url, {Duration timeout = const Duration(seconds: 3)}) async {
+    try {
+      final ok = await _probeHealthUrl(url.replaceAll(RegExp(r'/+$'), ''), timeout: timeout);
+      lastConnectionOk = ok;
+      lastConnectionError = ok ? null : 'Server health check did not return status=ok.';
+      return ok;
+    } catch (e) {
+      lastConnectionOk = false;
+      lastConnectionError = cleanErrorMessage(e, 'Backend server unreachable.');
+      return false;
+    }
+  }
+
+  /// Validates any persisted JWT token against GET /auth/me during app startup.
+  /// - Valid user -> restores currentUser and returns SessionRestoreStatus.authenticated
+  /// - 401/403 or invalid/anonymous response -> clears stored JWT and returns expiredOrInvalid
+  /// - Network timeout/5xx -> preserves stored JWT and returns serverUnreachable
+  Future<SessionRestoreResult> restoreSession() async {
+    final token = authToken;
+    if (token == null || token.isEmpty) {
+      currentUser = null;
+      return const SessionRestoreResult(SessionRestoreStatus.unauthenticated);
+    }
+
+    final client = _client;
+    try {
+      final res = await client.get(
+        Uri.parse('$_activeBaseUrl/auth/me'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token',
+        },
+      ).timeout(const Duration(seconds: 8));
+
+      if (res.statusCode == 200) {
+        final body = _safeJsonDecode(res, 'Session check');
+        if (body is Map<String, dynamic>) {
+          final int? id = (body['id'] as num?)?.toInt();
+          final String username = body['username']?.toString() ?? '';
+          if (id != null &&
+              id > 0 &&
+              username.isNotEmpty &&
+              username != 'anonymous_guest' &&
+              !username.startsWith('guest_')) {
+            currentUser = {
+              'id': id,
+              'username': username,
+              'is_admin': body['is_admin'] == true,
+            };
+            lastConnectionOk = true;
+            lastConnectionError = null;
+            return const SessionRestoreResult(SessionRestoreStatus.authenticated);
+          }
+        }
+        await clearInvalidSession();
+        return const SessionRestoreResult(
+          SessionRestoreStatus.expiredOrInvalid,
+          'Saved session could not be verified. Please sign in again.',
+        );
+      }
+
+      if (res.statusCode == 401 || res.statusCode == 403) {
+        await clearInvalidSession();
+        return const SessionRestoreResult(
+          SessionRestoreStatus.expiredOrInvalid,
+          'Your session has expired or was invalidated. Please sign in again.',
+        );
+      }
+
+      lastConnectionOk = false;
+      final err = 'Server temporarily unavailable (HTTP ${res.statusCode}). Retry to verify session.';
+      lastConnectionError = err;
+      return SessionRestoreResult(SessionRestoreStatus.serverUnreachable, err);
+    } on TimeoutException {
+      lastConnectionOk = false;
+      const err = 'Connection timed out while verifying your saved session. Please retry.';
+      lastConnectionError = err;
+      return const SessionRestoreResult(SessionRestoreStatus.serverUnreachable, err);
+    } catch (e) {
+      lastConnectionOk = false;
+      final err = 'Backend server unreachable (${cleanErrorMessage(e)}). Your saved session is preserved—tap Retry.';
+      lastConnectionError = err;
+      return SessionRestoreResult(SessionRestoreStatus.serverUnreachable, err);
+    } finally {
+      _closeClient(client);
+    }
   }
 
   /// Safe JSON response parser that prevents FormatException on HTML error pages.
@@ -158,49 +442,71 @@ class ApiService {
     final text = res.body.trim();
     if (text.isEmpty) {
       if (res.statusCode >= 400) {
-        throw Exception('Service is busy. Please try again.');
+        throw ApiException('Service error (HTTP ${res.statusCode}). Please try again.', statusCode: res.statusCode);
       }
       return {};
     }
-    // Intercept any HTML error pages cleanly so jsonDecode never throws FormatException
-    if (text.startsWith('<') || text.startsWith('<!DOCTYPE') || (res.headers['content-type'] ?? '').contains('text/html')) {
-      if (res.statusCode >= 400) {
-        throw Exception('DocuLens Cloud service is busy. Please retry in a moment.');
-      }
-      return {};
+    if (text.startsWith('<') ||
+        text.startsWith('<!DOCTYPE') ||
+        (res.headers['content-type'] ?? '').contains('text/html')) {
+      throw BackendConnectionException(
+        'Received non-JSON HTML response from server (HTTP ${res.statusCode}).',
+        statusCode: res.statusCode,
+      );
     }
     try {
       return jsonDecode(text);
     } catch (_) {
-      return {};
+      if (res.statusCode >= 400) {
+        throw ApiException('$actionName failed (HTTP ${res.statusCode}).', statusCode: res.statusCode);
+      }
+      throw const BackendConnectionException('Invalid JSON response received from backend server.');
     }
   }
 
-  /// Universal teacher-safe error message sanitizer.
-  /// Guarantees that internal stack traces, doctype html, HTTP 500, or raw IPs never show in front of examiners.
-  static String cleanErrorMessage(Object error, [String defaultMsg = 'Unable to complete request. Please try again.']) {
+  /// Sanitized error message formatter without leaking secrets, stack traces, or raw URLs.
+  static String cleanErrorMessage(
+    Object error, [
+    String defaultMsg = 'Unable to complete request. Please try again.',
+  ]) {
+    if (error is ApiException) {
+      return error.message;
+    }
     final errStr = error.toString();
-    if (errStr.contains('Incorrect username or password') || errStr.contains('401')) {
+    if (errStr.contains('Incorrect username or password')) {
       return 'Incorrect username or password. Please verify credentials.';
+    }
+    if (errStr.contains('401') || errStr.contains('Could not validate credentials')) {
+      return 'Your session has expired. Please sign in again.';
     }
     if (errStr.contains('Username already registered') || errStr.contains('already registered')) {
       return 'This username is already taken. Please choose another username.';
     }
-    if (error is SocketException || errStr.contains('SocketException') || errStr.contains('Connection refused') || errStr.contains('ClientException')) {
-      return 'Connecting to cloud server... Please ensure internet access is active.';
+    if (error is SocketException ||
+        errStr.contains('SocketException') ||
+        errStr.contains('Connection refused') ||
+        errStr.contains('Failed host lookup') ||
+        errStr.contains('ClientException')) {
+      return 'Backend server is unreachable. Check your server URL and network.';
     }
     if (error is TimeoutException || errStr.contains('TimeoutException') || errStr.contains('Timed Out')) {
-      return 'Request took longer than expected. Please tap again.';
+      return 'Connection timed out. Please check the server and try again.';
     }
-    if (errStr.contains('FormatException') || errStr.contains('Unexpected character') || errStr.contains('HTML') || errStr.contains('<!DOCTYPE')) {
-      return 'Connecting to DocuLens Cloud... Please retry.';
+    if (errStr.contains('FormatException') ||
+        errStr.contains('Unexpected character') ||
+        errStr.contains('HTML') ||
+        errStr.contains('<!DOCTYPE')) {
+      return 'Received an unexpected server response. Please verify the backend URL.';
     }
     if (errStr.contains('500') || errStr.contains('Internal Server Error')) {
-      return 'DocuLens AI service is synchronizing. Please retry in a moment.';
+      return 'Backend service encountered an internal error. Please try again.';
     }
     final cleaned = errStr.replaceAll('Exception: ', '').trim();
-    if (cleaned.contains('http://') || cleaned.contains('https://') || cleaned.contains('23.20.73.86') || cleaned.contains('Errno') || cleaned.contains('Traceback')) {
-      return 'DocuLens Cloud is ready. Please retry.';
+    if (cleaned.contains('http://') ||
+        cleaned.contains('https://') ||
+        cleaned.contains('Errno') ||
+        cleaned.contains('Traceback')) {
+      return defaultMsg;
     }
     return cleaned.isNotEmpty ? cleaned : defaultMsg;
   }
@@ -209,121 +515,186 @@ class ApiService {
     return cleanErrorMessage(error, defaultMsg);
   }
 
-  /// Sign In with username and password, receiving JWT bearer token.
+  /// Sign In with username and password, storing JWT in FlutterSecureStorage.
+  /// Never stores passwords and never exposes JWT in logs/UI.
   Future<Map<String, dynamic>> login(String username, String password) async {
+    final client = _client;
     try {
-      final res = await http.post(
+      final res = await client.post(
         Uri.parse('$_activeBaseUrl/auth/login'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({'username': username.trim(), 'password': password}),
       ).timeout(const Duration(seconds: 15));
 
-      final body = _safeJsonDecode(res, 'Login failed');
+      final body = _safeJsonDecode(res, 'Login');
       if (res.statusCode >= 400) {
-        throw Exception(body is Map && body.containsKey('detail') ? body['detail'] : 'Login failed (HTTP ${res.statusCode})');
+        final detail = body is Map && body.containsKey('detail')
+            ? body['detail'].toString()
+            : 'Login failed (HTTP ${res.statusCode})';
+        throw ApiException(detail, statusCode: res.statusCode, isAuthError: res.statusCode == 401);
       }
 
-      authToken = body['access_token'] as String?;
+      if (body is! Map<String, dynamic> ||
+          body['access_token'] == null ||
+          body['access_token'].toString().isEmpty) {
+        throw const ApiException('Server did not return a valid access token.');
+      }
+
+      // Clear prior account image cache before switching active user
+      _clearImageCacheSafely();
+
+      await _saveToken(body['access_token'].toString());
       currentUser = {
-        'id': body['user_id'],
-        'username': body['username'],
-        'is_admin': body['is_admin'] ?? false,
+        'id': (body['user_id'] as num?)?.toInt(),
+        'username': body['username']?.toString() ?? username.trim(),
+        'is_admin': body['is_admin'] == true,
       };
+      lastConnectionOk = true;
+      lastConnectionError = null;
       return currentUser!;
     } catch (e) {
-      throw Exception(_formatErrorMessage(e, 'Login failed'));
+      if (e is ApiException) rethrow;
+      throw BackendConnectionException(_formatErrorMessage(e, 'Login failed'));
+    } finally {
+      _closeClient(client);
     }
   }
 
-  /// Register a new tenant account with role attributes.
-  Future<Map<String, dynamic>> register(String username, String password, {bool isAdmin = false}) async {
+  /// Register a standard tenant user account.
+  /// Client-side admin registration paths are disabled per Phase 1 / Phase 2B.1 security policy.
+  Future<Map<String, dynamic>> register(
+    String username,
+    String password, {
+    bool isAdmin = false, // Kept unused solely for source compatibility with legacy calls
+  }) async {
+    final client = _client;
     try {
-      final res = await http.post(
+      final res = await client.post(
         Uri.parse('$_activeBaseUrl/auth/register'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
           'username': username.trim(),
           'password': password,
-          'is_admin': isAdmin,
         }),
       ).timeout(const Duration(seconds: 15));
 
-      final body = _safeJsonDecode(res, 'Registration failed');
+      final body = _safeJsonDecode(res, 'Registration');
       if (res.statusCode >= 400) {
-        throw Exception(body is Map && body.containsKey('detail') ? body['detail'] : 'Registration failed (HTTP ${res.statusCode})');
+        final detail = body is Map && body.containsKey('detail')
+            ? body['detail'].toString()
+            : 'Registration failed (HTTP ${res.statusCode})';
+        throw ApiException(detail, statusCode: res.statusCode);
       }
+      lastConnectionOk = true;
+      lastConnectionError = null;
       return body as Map<String, dynamic>;
     } catch (e) {
-      throw Exception(_formatErrorMessage(e, 'Registration failed'));
+      if (e is ApiException) rethrow;
+      throw BackendConnectionException(_formatErrorMessage(e, 'Registration failed'));
+    } finally {
+      _closeClient(client);
     }
   }
 
-  /// Logout current active user and revert to isolated guest mode.
-  void logout() {
-    authToken = null;
-    currentUser = null;
-    // Invalidate in-memory image cache to prevent cross-account display leaks
-    PaintingBinding.instance.imageCache.clear();
-    PaintingBinding.instance.imageCache.clearLiveImages();
+  /// Logout current active user, remove stored JWT, purge caches, and keep isolated guest UUID.
+  Future<void> logout() async {
+    await clearInvalidSession();
   }
 
-  /// Fetch list of registered users for quick tenant profile switching.
+  /// Fetch list of registered users (Admin only on Phase 1.5 backend).
   Future<List<Map<String, dynamic>>> fetchAvailableUsers() async {
+    final client = _client;
     try {
-      final res = await http.get(
+      final res = await client.get(
         Uri.parse('$_activeBaseUrl/auth/users'),
         headers: authHeaders,
       ).timeout(const Duration(seconds: 10));
 
+      if (res.statusCode == 401) {
+        await clearInvalidSession();
+        throw const AuthExpiredException();
+      }
       if (res.statusCode == 200) {
         final list = jsonDecode(res.body) as List<dynamic>;
         return list.cast<Map<String, dynamic>>();
       }
       return [];
-    } catch (_) {
+    } catch (e) {
+      if (e is AuthExpiredException) rethrow;
       return [];
+    } finally {
+      _closeClient(client);
     }
   }
 
-  /// Retrieve documents scoped strictly to current tenant.
+  /// Retrieve documents scoped strictly to current authenticated user or isolated guest session.
+  /// Throws AuthExpiredException on 401 and BackendConnectionException / ApiException on failures.
   Future<List<Map<String, dynamic>>> fetchTenantDocuments() async {
+    final client = _client;
     try {
-      final res = await http.get(
+      final res = await client.get(
         Uri.parse('$_activeBaseUrl/images'),
         headers: authHeaders,
       ).timeout(const Duration(seconds: 15));
 
-      if (res.statusCode == 200) {
-        final list = jsonDecode(res.body) as List<dynamic>;
-        return list.cast<Map<String, dynamic>>();
+      if (res.statusCode == 401) {
+        await clearInvalidSession();
+        throw const AuthExpiredException();
       }
-      return [];
-    } catch (_) {
-      return [];
+      if (res.statusCode >= 400) {
+        final body = _safeJsonDecode(res, 'Load documents');
+        final detail = body is Map && body.containsKey('detail')
+            ? body['detail'].toString()
+            : 'Failed to load documents (HTTP ${res.statusCode}).';
+        throw ApiException(detail, statusCode: res.statusCode);
+      }
+
+      final decoded = _safeJsonDecode(res, 'Load documents');
+      if (decoded is! List) {
+        throw const BackendConnectionException('Unexpected response while loading documents.');
+      }
+      lastConnectionOk = true;
+      lastConnectionError = null;
+      return decoded.cast<Map<String, dynamic>>();
+    } on TimeoutException catch (e) {
+      lastConnectionOk = false;
+      final msg = cleanErrorMessage(e);
+      lastConnectionError = msg;
+      throw BackendConnectionException(msg, isTimeout: true);
+    } catch (e) {
+      if (e is ApiException) rethrow;
+      lastConnectionOk = false;
+      final msg = _formatErrorMessage(e, 'Unable to load documents from server.');
+      lastConnectionError = msg;
+      throw BackendConnectionException(msg);
+    } finally {
+      _closeClient(client);
     }
   }
 
-  /// High-speed check for incremental synchronization: skips already indexed images.
+  /// Incremental synchronization check against backend.
   Future<Map<String, dynamic>> checkImagesForSync(List<Map<String, dynamic>> files) async {
+    final client = _client;
     try {
-      final res = await http.post(
+      final res = await client.post(
         Uri.parse('$_activeBaseUrl/images/sync-check'),
         headers: authHeaders,
         body: jsonEncode({'files': files}),
       ).timeout(const Duration(seconds: 15));
 
+      if (res.statusCode == 401) {
+        await clearInvalidSession();
+        throw const AuthExpiredException();
+      }
       if (res.statusCode == 200) {
         return jsonDecode(res.body) as Map<String, dynamic>;
       }
-      return {
-        'missing': files.map((f) => f['filename'] as String).toList(),
-        'already_synced': <String>[],
-      };
-    } catch (_) {
-      return {
-        'missing': files.map((f) => f['filename'] as String).toList(),
-        'already_synced': <String>[],
-      };
+      throw ApiException('Sync check failed (HTTP ${res.statusCode}).', statusCode: res.statusCode);
+    } catch (e) {
+      if (e is ApiException) rethrow;
+      throw BackendConnectionException(_formatErrorMessage(e, 'Sync check failed.'));
+    } finally {
+      _closeClient(client);
     }
   }
 
@@ -333,6 +704,7 @@ class ApiService {
     bool asyncProcessing = false,
   }) async {
     for (int attempt = 0; attempt < 2; attempt++) {
+      final client = _client;
       try {
         final uri = Uri.parse('$_activeBaseUrl/upload${asyncProcessing ? '?async_processing=true' : ''}');
         final request = http.MultipartRequest('POST', uri);
@@ -348,103 +720,159 @@ class ApiService {
           ),
         );
 
-        final streamed = await request.send().timeout(const Duration(seconds: 60));
+        final streamed = await client.send(request).timeout(const Duration(seconds: 210));
         final response = await http.Response.fromStream(streamed);
-        final body = _safeJsonDecode(response, 'Upload failed');
+        final body = _safeJsonDecode(response, 'Upload');
 
+        if (response.statusCode == 401) {
+          await clearInvalidSession();
+          throw const AuthExpiredException();
+        }
         if (response.statusCode >= 400) {
-          throw Exception(body is Map && body.containsKey('detail') ? body['detail'] : 'Upload failed (HTTP ${response.statusCode})');
+          throw ApiException(
+            body is Map && body.containsKey('detail')
+                ? body['detail'].toString()
+                : 'Upload failed (HTTP ${response.statusCode})',
+            statusCode: response.statusCode,
+          );
         }
 
+        lastConnectionOk = true;
+        lastConnectionError = null;
         return body as Map<String, dynamic>;
       } catch (e) {
-        if (attempt == 0) {
-          await findWorkingBaseUrl();
-          continue;
+        if (e is AuthExpiredException || (e is ApiException && !e.isConnectionError)) {
+          rethrow;
         }
-        throw Exception(_formatErrorMessage(e, 'Upload failed'));
+        if (attempt == 0) {
+          try {
+            await findWorkingBaseUrl();
+            continue;
+          } catch (_) {
+            // Fall through and throw original connection failure
+          }
+        }
+        throw BackendConnectionException(_formatErrorMessage(e, 'Upload failed'));
+      } finally {
+        _closeClient(client);
       }
     }
-    throw Exception('Upload failed after connection retry');
+    throw const BackendConnectionException('Upload failed after connection retry.');
   }
 
   /// Retrieve real-time background sync queue metrics and worker status.
   Future<Map<String, dynamic>> getSyncStatus() async {
+    final client = _client;
     try {
-      final res = await http.get(
+      final res = await client.get(
         Uri.parse('$_activeBaseUrl/sync/status'),
         headers: authHeaders,
       ).timeout(const Duration(seconds: 10));
 
+      if (res.statusCode == 401) {
+        await clearInvalidSession();
+        throw const AuthExpiredException();
+      }
       if (res.statusCode == 200) {
         final body = _safeJsonDecode(res, 'Sync status');
         return body is Map<String, dynamic> ? body : {};
       }
-      return {};
-    } catch (_) {
-      return {};
+      throw ApiException('Sync status error (HTTP ${res.statusCode}).', statusCode: res.statusCode);
+    } catch (e) {
+      if (e is ApiException) rethrow;
+      throw BackendConnectionException(_formatErrorMessage(e, 'Unable to read sync status.'));
+    } finally {
+      _closeClient(client);
     }
   }
 
+  /// Execute multimodal backend search without hiding network errors, HTTP errors, or 401s as empty results.
   Future<SearchResponse> search(String query) async {
-    for (int attempt = 0; attempt < 2; attempt++) {
-      try {
-        final response = await http.post(
-          Uri.parse('$_activeBaseUrl/search'),
-          headers: authHeaders,
-          body: jsonEncode({'query': query}),
-        ).timeout(const Duration(seconds: 45));
+    return _postSearchEndpoint('/search', query, label: 'Search');
+  }
 
-        final body = _safeJsonDecode(response, 'Search');
-        if (response.statusCode >= 400 || body is! Map<String, dynamic>) {
-          return SearchResponse(
-            query: query,
-            searchType: 'multimodal',
-            count: 0,
-            message: 'No matching documents found in vault.',
-            results: [],
-          );
-        }
+  /// Execute CLIP visual region search via /search/visual_region without masking failures.
+  Future<SearchResponse> searchVisualRegions(String query) async {
+    return _postSearchEndpoint('/search/visual_region', query, label: 'Visual Search');
+  }
 
-        return SearchResponse.fromJson(body, _activeBaseUrl);
-      } catch (e) {
-        if (attempt == 0) {
-          await findWorkingBaseUrl();
-          continue;
-        }
-        return SearchResponse(
-          query: query,
-          searchType: 'multimodal',
-          count: 0,
-          message: 'No matching documents found in vault.',
-          results: [],
-        );
+  Future<SearchResponse> _postSearchEndpoint(
+    String path,
+    String query, {
+    required String label,
+  }) async {
+    final client = _client;
+    try {
+      final response = await client.post(
+        Uri.parse('$_activeBaseUrl$path'),
+        headers: authHeaders,
+        body: jsonEncode({'query': query}),
+      ).timeout(const Duration(seconds: 45));
+
+      if (response.statusCode == 401) {
+        await clearInvalidSession();
+        throw const AuthExpiredException();
       }
+
+      final body = _safeJsonDecode(response, label);
+      if (response.statusCode >= 400) {
+        final detail = body is Map && body.containsKey('detail')
+            ? body['detail'].toString()
+            : '$label failed (HTTP ${response.statusCode}).';
+        throw ApiException(detail, statusCode: response.statusCode);
+      }
+
+      if (body is! Map<String, dynamic>) {
+        throw const BackendConnectionException('Unexpected search response format from server.');
+      }
+
+      lastConnectionOk = true;
+      lastConnectionError = null;
+      return SearchResponse.fromJson(body, _activeBaseUrl);
+    } on TimeoutException catch (e) {
+      lastConnectionOk = false;
+      final msg = cleanErrorMessage(e);
+      lastConnectionError = msg;
+      throw BackendConnectionException(msg, isTimeout: true);
+    } catch (e) {
+      if (e is ApiException) rethrow;
+      lastConnectionOk = false;
+      final msg = _formatErrorMessage(e, '$label could not connect to server.');
+      lastConnectionError = msg;
+      throw BackendConnectionException(msg);
+    } finally {
+      _closeClient(client);
     }
-    return SearchResponse(
-      query: query,
-      searchType: 'multimodal',
-      count: 0,
-      message: 'No matching documents found in vault.',
-      results: [],
-    );
   }
 
   Future<RelationshipResponse> getRelationships(int imageId) async {
+    final client = _client;
     try {
-      final response = await http.get(
+      final response = await client.get(
         Uri.parse('$_activeBaseUrl/images/$imageId/relationships'),
         headers: authHeaders,
       ).timeout(const Duration(seconds: 15));
 
-      final body = jsonDecode(response.body);
+      if (response.statusCode == 401) {
+        await clearInvalidSession();
+        throw const AuthExpiredException();
+      }
+      final body = _safeJsonDecode(response, 'Fetch relationships');
       if (response.statusCode >= 400) {
-        throw Exception(body['detail'] ?? 'Failed to fetch relationships');
+        throw ApiException(
+          body is Map && body.containsKey('detail')
+              ? body['detail'].toString()
+              : 'Failed to fetch relationships',
+          statusCode: response.statusCode,
+        );
       }
 
       return RelationshipResponse.fromJson(body as Map<String, dynamic>, _activeBaseUrl);
     } catch (e) {
-      throw Exception(_formatErrorMessage(e, 'Failed to fetch relationships'));
+      if (e is ApiException) rethrow;
+      throw BackendConnectionException(_formatErrorMessage(e, 'Failed to fetch relationships'));
+    } finally {
+      _closeClient(client);
     }
   }
 
@@ -452,34 +880,90 @@ class ApiService {
     return '$_activeBaseUrl/images/$imageId/export-pdf';
   }
 
-  Future<List<int>> exportMultiPdf(List<int> imageIds) async {
-    final response = await http.post(
-      Uri.parse('$_activeBaseUrl/images/export-multi-pdf'),
-      headers: authHeaders,
-      body: jsonEncode({'image_ids': imageIds}),
-    ).timeout(const Duration(seconds: 45));
+  /// Downloads searchable PDF bytes for a single document with strict auth & error checks.
+  Future<List<int>> exportSinglePdf(int imageId) async {
+    final client = _client;
+    try {
+      final response = await client.get(
+        Uri.parse('$_activeBaseUrl/images/$imageId/export-pdf'),
+        headers: authHeaders,
+      ).timeout(const Duration(seconds: 60));
 
-    if (response.statusCode >= 400) {
-      throw Exception('Multi-page PDF compilation failed');
+      if (response.statusCode == 401) {
+        await clearInvalidSession();
+        throw const AuthExpiredException();
+      }
+      if (response.statusCode >= 400) {
+        final body = _safeJsonDecode(response, 'Export PDF');
+        final detail = body is Map && body.containsKey('detail')
+            ? body['detail'].toString()
+            : 'PDF export failed (HTTP ${response.statusCode}).';
+        throw ApiException(detail, statusCode: response.statusCode);
+      }
+      return response.bodyBytes;
+    } catch (e) {
+      if (e is ApiException) rethrow;
+      throw BackendConnectionException(_formatErrorMessage(e, 'PDF export failed'));
+    } finally {
+      _closeClient(client);
     }
-    return response.bodyBytes;
+  }
+
+  Future<List<int>> exportMultiPdf(List<int> imageIds) async {
+    final client = _client;
+    try {
+      final response = await client.post(
+        Uri.parse('$_activeBaseUrl/images/export-multi-pdf'),
+        headers: authHeaders,
+        body: jsonEncode({'image_ids': imageIds}),
+      ).timeout(const Duration(seconds: 90));
+
+      if (response.statusCode == 401) {
+        await clearInvalidSession();
+        throw const AuthExpiredException();
+      }
+      if (response.statusCode >= 400) {
+        final body = _safeJsonDecode(response, 'Multi-page PDF export');
+        final detail = body is Map && body.containsKey('detail')
+            ? body['detail'].toString()
+            : 'Multi-page PDF compilation failed (HTTP ${response.statusCode}).';
+        throw ApiException(detail, statusCode: response.statusCode);
+      }
+      return response.bodyBytes;
+    } catch (e) {
+      if (e is ApiException) rethrow;
+      throw BackendConnectionException(_formatErrorMessage(e, 'Multi-page PDF compilation failed'));
+    } finally {
+      _closeClient(client);
+    }
   }
 
   /// Safely deletes a document and purges local in-memory image cache
   Future<bool> deleteDocument(int imageId) async {
+    final client = _client;
     try {
-      final res = await http.delete(
+      final res = await client.delete(
         Uri.parse('$_activeBaseUrl/images/$imageId'),
         headers: authHeaders,
       ).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 401) {
+        await clearInvalidSession();
+        throw const AuthExpiredException();
+      }
       if (res.statusCode == 200) {
-        PaintingBinding.instance.imageCache.clear();
-        PaintingBinding.instance.imageCache.clearLiveImages();
+        _clearImageCacheSafely();
         return true;
       }
-      return false;
-    } catch (_) {
-      return false;
+      final body = _safeJsonDecode(res, 'Delete document');
+      final detail = body is Map && body.containsKey('detail')
+          ? body['detail'].toString()
+          : 'Delete failed (HTTP ${res.statusCode}).';
+      throw ApiException(detail, statusCode: res.statusCode);
+    } catch (e) {
+      if (e is ApiException) rethrow;
+      throw BackendConnectionException(_formatErrorMessage(e, 'Delete failed'));
+    } finally {
+      _closeClient(client);
     }
   }
 }

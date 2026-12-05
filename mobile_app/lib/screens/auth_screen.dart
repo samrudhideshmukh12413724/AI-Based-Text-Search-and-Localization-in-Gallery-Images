@@ -4,7 +4,9 @@ import '../theme/app_theme.dart';
 import 'main_shell.dart';
 
 class AuthScreen extends StatefulWidget {
-  const AuthScreen({super.key});
+  final String? initialNotice;
+
+  const AuthScreen({super.key, this.initialNotice});
 
   @override
   State<AuthScreen> createState() => _AuthScreenState();
@@ -18,6 +20,23 @@ class _AuthScreenState extends State<AuthScreen> {
   bool _obscurePassword = true;
   bool _loading = false;
   String? _errorMessage;
+  bool? _isServerConnected;
+
+  @override
+  void initState() {
+    super.initState();
+    _errorMessage = widget.initialNotice;
+    _probeServerStatus();
+  }
+
+  Future<void> _probeServerStatus() async {
+    try {
+      await _api.findWorkingBaseUrl();
+      if (mounted) setState(() => _isServerConnected = true);
+    } catch (_) {
+      if (mounted) setState(() => _isServerConnected = false);
+    }
+  }
 
   @override
   void dispose() {
@@ -71,9 +90,11 @@ class _AuthScreenState extends State<AuthScreen> {
     }
   }
 
-  void _continueAsGuest() {
-    _api.logout(); // Reset to guest state
-    _navigateToMainShell();
+  Future<void> _continueAsGuest() async {
+    await _api.logout(); // Ensure no stale user JWT remains active in guest mode
+    if (mounted) {
+      _navigateToMainShell();
+    }
   }
 
   void _showServerConfigDialog() {
@@ -105,7 +126,7 @@ class _AuthScreenState extends State<AuthScreen> {
               TextField(
                 controller: controller,
                 decoration: InputDecoration(
-                  hintText: 'https://xxx.hf.space or http://10.81.62.241:8000',
+                  hintText: 'http://98.94.207.213:8000 or local LAN IP',
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                   contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                 ),
@@ -137,24 +158,31 @@ class _AuthScreenState extends State<AuthScreen> {
                         testing = true;
                         statusMsg = null;
                       });
-                      final newUrl = controller.text.trim();
-                      ApiService.setCustomIp(newUrl);
-                      try {
-                        final working = await _api.findWorkingBaseUrl();
-                        setDialogState(() {
-                          statusMsg = 'Connected: $working ✅';
-                          testing = false;
-                        });
-                        setState(() {});
-                        Future.delayed(const Duration(milliseconds: 700), () {
-                          if (ctx.mounted) Navigator.pop(ctx);
-                        });
-                      } catch (err) {
-                        setDialogState(() {
-                          statusMsg = 'Connection failed: $err ❌';
-                          testing = false;
-                        });
-                      }
+                        final newUrl = controller.text.trim();
+                        ApiService.setCustomIp(newUrl);
+                        try {
+                          final working = await _api.findWorkingBaseUrl();
+                          if (!ctx.mounted) return;
+                          setDialogState(() {
+                            statusMsg = 'Connected: $working ✅';
+                            testing = false;
+                          });
+                          if (mounted) {
+                            setState(() => _isServerConnected = true);
+                          }
+                          Future.delayed(const Duration(milliseconds: 700), () {
+                            if (ctx.mounted) Navigator.pop(ctx);
+                          });
+                        } catch (err) {
+                          if (!ctx.mounted) return;
+                          setDialogState(() {
+                            statusMsg = 'Connection failed: ${ApiService.cleanErrorMessage(err)}';
+                            testing = false;
+                          });
+                          if (mounted) {
+                            setState(() => _isServerConnected = false);
+                          }
+                        }
                     },
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppTheme.primary,
@@ -198,11 +226,24 @@ class _AuthScreenState extends State<AuthScreen> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.wifi_tethering, size: 14, color: AppTheme.primary),
-                          const SizedBox(width: 4),
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                              color: _isServerConnected == null
+                                  ? AppTheme.textMuted
+                                  : (_isServerConnected! ? AppTheme.success : AppTheme.error),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
                           Text(
-                            ApiService.baseUrl.replaceFirst('http://', '').replaceFirst('https://', ''),
-                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppTheme.textSecondary),
+                            '${ApiService.baseUrl.replaceFirst('http://', '').replaceFirst('https://', '')} (${_isServerConnected == null ? 'Checking' : (_isServerConnected! ? 'Online' : 'Offline')})',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: _isServerConnected == false ? AppTheme.error : AppTheme.textSecondary,
+                            ),
                           ),
                         ],
                       ),
@@ -347,42 +388,7 @@ class _AuthScreenState extends State<AuthScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 12),
-
-                // Quick Autofill Demo Credentials
-                Center(
-                  child: InkWell(
-                    onTap: () {
-                      setState(() {
-                        _usernameController.text = 'admin';
-                        _passwordController.text = 'admin123';
-                        _isRegisterMode = false;
-                        _errorMessage = null;
-                      });
-                    },
-                    borderRadius: BorderRadius.circular(8),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFEFF6FF),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: const Color(0xFFBFDBFE)),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.bolt_rounded, size: 16, color: Color(0xFF2563EB)),
-                          SizedBox(width: 6),
-                          Text(
-                            'Demo Fill: admin / admin123',
-                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 16),
 
                 // Sign In Button
                 SizedBox(

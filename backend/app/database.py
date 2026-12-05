@@ -6,6 +6,7 @@ import json
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 ROOT_DIR = Path(os.getenv("DOCULENS_ROOT", str(Path(__file__).resolve().parents[2])))
 DB_PATH = ROOT_DIR / "database" / "images.db"
@@ -344,8 +345,10 @@ def update_image_metadata(
     file_modified_at: str = "",
     exif_created_at: str = "",
     primary_date: str = "",
+    gps_latitude: Optional[float] = None,
+    gps_longitude: Optional[float] = None,
 ) -> None:
-    """Updates technical file and temporal metadata for an image."""
+    """Updates technical file, temporal, and optional EXIF GPS metadata for an image."""
     with _connect() as conn:
         conn.execute(
             """
@@ -356,10 +359,23 @@ def update_image_metadata(
                 file_format = COALESCE(NULLIF(?, ''), file_format),
                 file_modified_at = COALESCE(NULLIF(?, ''), file_modified_at),
                 exif_created_at = COALESCE(NULLIF(?, ''), exif_created_at),
-                primary_date = COALESCE(NULLIF(?, ''), primary_date)
+                primary_date = COALESCE(NULLIF(?, ''), primary_date),
+                gps_latitude = COALESCE(?, gps_latitude),
+                gps_longitude = COALESCE(?, gps_longitude)
             WHERE id = ?
             """,
-            (file_size_bytes, image_width, image_height, file_format, file_modified_at, exif_created_at, primary_date, image_id),
+            (
+                file_size_bytes,
+                image_width,
+                image_height,
+                file_format,
+                file_modified_at,
+                exif_created_at,
+                primary_date,
+                gps_latitude,
+                gps_longitude,
+                image_id,
+            ),
         )
         conn.commit()
         invalidate_cache()

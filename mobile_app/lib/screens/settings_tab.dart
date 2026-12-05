@@ -14,12 +14,23 @@ class _SettingsTabState extends State<SettingsTab> {
   final ApiService _api = ApiService();
   final TextEditingController _ipController = TextEditingController();
   bool _testingConnection = false;
+  bool? _isConnected;
   String? _connectionStatus;
 
   @override
   void initState() {
     super.initState();
     _ipController.text = ApiService.customIp ?? ApiService.baseUrl;
+    _probeConnectionOnLoad();
+  }
+
+  Future<void> _probeConnectionOnLoad() async {
+    final ok = await _api.checkHealthForUrl(ApiService.baseUrl);
+    if (mounted) {
+      setState(() {
+        _isConnected = ok;
+      });
+    }
   }
 
   @override
@@ -36,20 +47,27 @@ class _SettingsTabState extends State<SettingsTab> {
     try {
       ApiService.setCustomIp(_ipController.text.trim());
       final url = await _api.findWorkingBaseUrl();
+      if (!mounted) return;
       setState(() {
-        _connectionStatus = 'Connected successfully to: $url ✅';
+        _isConnected = true;
+        _connectionStatus = 'Connected successfully to: $url';
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
-        _connectionStatus = 'Connection failed: $e ❌';
+        _isConnected = false;
+        _connectionStatus = 'Connection failed: ${ApiService.cleanErrorMessage(e)}';
       });
     } finally {
-      setState(() => _testingConnection = false);
+      if (mounted) {
+        setState(() => _testingConnection = false);
+      }
     }
   }
 
-  void _signOut() {
-    _api.logout();
+  Future<void> _signOut() async {
+    await _api.logout();
+    if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute(builder: (_) => const AuthScreen()),
       (route) => false,
@@ -94,8 +112,10 @@ class _SettingsTabState extends State<SettingsTab> {
                         const SizedBox(height: 2),
                         Text(
                           ApiService.isLoggedIn
-                              ? (ApiService.isCurrentUserAdmin ? 'Administrator (All Vaults)' : 'Tenant User #${ApiService.currentUserId}')
-                              : 'Guest Mode (Public Vault)',
+                              ? (ApiService.isCurrentUserAdmin
+                                  ? 'Administrator'
+                                  : ApiService.vaultDisplayLabel)
+                              : 'Guest Mode (Isolated Device Vault)',
                           style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
                         ),
                       ],
@@ -118,9 +138,33 @@ class _SettingsTabState extends State<SettingsTab> {
             const SizedBox(height: 20),
 
             // Server & Network Configuration Card
-            const Text(
-              'Backend Server Connection',
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: AppTheme.textPrimary),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'Backend Server Connection',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: AppTheme.textPrimary),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: _isConnected == true
+                        ? AppTheme.successContainer
+                        : (_isConnected == false ? const Color(0xFFFEF2F2) : const Color(0xFFF1F5F9)),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    _isConnected == true ? 'Online' : (_isConnected == false ? 'Offline' : 'Checking...'),
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: _isConnected == true
+                          ? const Color(0xFF065F46)
+                          : (_isConnected == false ? AppTheme.error : AppTheme.textSecondary),
+                    ),
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 8),
             Container(
@@ -141,7 +185,7 @@ class _SettingsTabState extends State<SettingsTab> {
                   TextField(
                     controller: _ipController,
                     decoration: const InputDecoration(
-                      hintText: 'https://xxx.hf.space or trycloudflare.com',
+                      hintText: 'http://98.94.207.213:8000 or local IP',
                       prefixIcon: Icon(Icons.dns_rounded, size: 20, color: AppTheme.primary),
                       contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                     ),
@@ -168,7 +212,7 @@ class _SettingsTabState extends State<SettingsTab> {
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
-                        color: _connectionStatus!.contains('✅') ? AppTheme.success : AppTheme.error,
+                        color: _isConnected == true ? AppTheme.success : AppTheme.error,
                       ),
                     ),
                   ],
@@ -194,19 +238,19 @@ class _SettingsTabState extends State<SettingsTab> {
                   ListTile(
                     leading: Icon(Icons.auto_awesome, color: AppTheme.primary),
                     title: Text('OCR Engine', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
-                    subtitle: Text('PaddleOCR + Tesseract Dual Fallback', style: TextStyle(fontSize: 11.5)),
+                    subtitle: Text('EasyOCR (en/hi/mr) + OpenCV Adaptive Dewarp', style: TextStyle(fontSize: 11.5)),
                   ),
                   Divider(height: 1, color: AppTheme.border),
                   ListTile(
                     leading: Icon(Icons.qr_code_scanner, color: AppTheme.primary),
                     title: Text('Visual Object & QR Detector', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
-                    subtitle: Text('OpenCV + PyZbar Computer Vision', style: TextStyle(fontSize: 11.5)),
+                    subtitle: Text('OpenCV QR + CLIP ViT-B/32 Visual Engine', style: TextStyle(fontSize: 11.5)),
                   ),
                   Divider(height: 1, color: AppTheme.border),
                   ListTile(
                     leading: Icon(Icons.verified_user_outlined, color: AppTheme.primary),
                     title: Text('Steganographic Security Verification', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
-                    subtitle: Text('Hidden Payload Integrity Check active', style: TextStyle(fontSize: 11.5)),
+                    subtitle: Text('PNG LSB + Ed25519 Backend Verification', style: TextStyle(fontSize: 11.5)),
                   ),
                 ],
               ),

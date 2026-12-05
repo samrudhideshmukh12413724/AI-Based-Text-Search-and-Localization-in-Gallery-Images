@@ -256,6 +256,8 @@ class SyncWorkerManager:
             file_modified_at=img_meta["file_modified_at"],
             exif_created_at=img_meta["exif_created_at"],
             primary_date=img_meta["primary_date"],
+            gps_latitude=img_meta.get("gps_latitude"),
+            gps_longitude=img_meta.get("gps_longitude"),
         )
         database.update_multimodal_payloads(
             image_id=job.image_id,

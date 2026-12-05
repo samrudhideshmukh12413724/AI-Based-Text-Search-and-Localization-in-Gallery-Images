@@ -63,9 +63,9 @@ class DocumentExpertSystem:
                 if parsed_dt:
                     is_overdue = parsed_dt < datetime.now()
                 else:
-                    # Fallback heuristic if current year is past due date year
+                    # Dynamic fallback heuristic if due date year is prior to current calendar year
                     m = re.search(r"\b(20[12]\d)\b", due_date)
-                    if m and int(m.group(1)) <= 2026:
+                    if m and int(m.group(1)) < datetime.now().year:
                         is_overdue = True
 
                 if is_overdue:
@@ -77,12 +77,19 @@ class DocumentExpertSystem:
             return False, 0.0, {}
 
         def action_ub_overdue(wm: Dict[str, Any]) -> Dict[str, Any]:
-            vpa = wm.get("upi_id") or "msedcl.billpay@sbi"
+            vpa = (wm.get("upi_id") or "").strip()
             amount = re.sub(r"[^\d.]", "", wm.get("amount", "0"))
+            biller = wm.get("merchant_name") or wm.get("biller_name") or "UtilityProvider"
+            if vpa:
+                label = f"💸 Settle Overdue ₹{amount} via UPI to {vpa}"
+                uri = f"upi://pay?pa={vpa}&pn={biller}&am={amount}&tn=OverdueBillPayment"
+            else:
+                label = f"💸 Settle Overdue ₹{amount} via UPI"
+                uri = f"upi://pay?pn={biller}&am={amount}&tn=OverdueBillPayment"
             return {
                 "type": "PAY_UPI",
-                "label": f"💸 Settle Overdue ₹{amount} via UPI",
-                "uri": f"upi://pay?pa={vpa}&pn=UtilityProvider&am={amount}&tn=OverdueBillPayment",
+                "label": label,
+                "uri": uri,
                 "urgency": "HIGH",
             }
 

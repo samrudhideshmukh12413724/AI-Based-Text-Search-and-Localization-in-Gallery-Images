@@ -223,14 +223,17 @@ def extract_text_adaptive(
 
     # Step 1B: Document 4-point Perspective Dewarping & Magic Color Shadow Removal
     preprocessing_applied = []
+    inv_homography = None
     try:
         from app.ocr.document_enhancer import enhance_document_pipeline
         enhanced_scaled, enhance_meta = enhance_document_pipeline(scaled)
         if enhance_meta.get("perspective_dewarped"):
             preprocessing_applied.append("perspective_dewarped")
+            inv_homography = enhance_meta.get("inv_homography")
         if enhance_meta.get("shadow_removal_applied"):
             preprocessing_applied.append("magic_color_shadow_removed")
         scaled = enhanced_scaled
+        H_sc, W_sc = scaled.shape[:2]
     except Exception as e:
         print(f"[OCR Preprocessing] Document enhancer fallback: {e}")
 
@@ -242,6 +245,21 @@ def extract_text_adaptive(
     all_raw_boxes = []
 
     is_low_contrast = quality_report.get("is_low_contrast", False)
+
+    def _project_poly_to_orig_bbox(pts: np.ndarray, ori_tag: str) -> dict:
+        unrot_pts = _unrotate_poly(pts, ori_tag, H_sc, W_sc)
+        if inv_homography is not None and not ori_tag.endswith("_mr"):
+            unrot_pts = cv2.perspectiveTransform(
+                unrot_pts.reshape(-1, 1, 2).astype(np.float32),
+                inv_homography.astype(np.float64),
+            ).reshape(-1, 2)
+        orig_pts = unrot_pts / scale
+        x, y, w, h = cv2.boundingRect(orig_pts.astype(np.int32))
+        x = max(0, min(W_orig - 1, x))
+        y = max(0, min(H_orig - 1, y))
+        w = max(1, min(W_orig - x, w))
+        h = max(1, min(H_orig - y, h))
+        return {"x": int(x), "y": int(y), "width": int(w), "height": int(h)}
 
     def _extract_boxes_for_image(img_canvas, ori_tag):
         boxes = []
@@ -269,13 +287,10 @@ def extract_text_adaptive(
                 if len(clean_text) <= 1 and is_devanagari(clean_text) and float(conf) < 0.30:
                     continue
                 pts = np.array(poly_pts, dtype=np.float32)
-                unrot_pts = _unrotate_poly(pts, ori_tag, H_sc, W_sc)
-                orig_pts = unrot_pts / scale
-                x, y, w, h = cv2.boundingRect(orig_pts.astype(np.int32))
                 boxes.append({
                     "text": clean_text,
                     "confidence": round(float(conf), 3),
-                    "bbox": {"x": int(x), "y": int(y), "width": int(w), "height": int(h)},
+                    "bbox": _project_poly_to_orig_bbox(pts, ori_tag),
                     "orientation": ori_tag,
                 })
         except Exception as e:
@@ -382,12 +397,10 @@ def extract_text_adaptive(
                     continue
                 if is_devanagari(clean_text) and len(clean_text) >= 3:
                     pts = np.array(poly_pts, dtype=np.float32)
-                    orig_pts = pts / scale
-                    x, y, w, h = cv2.boundingRect(orig_pts.astype(np.int32))
                     all_raw_boxes.append({
                         "text": clean_text,
                         "confidence": round(float(conf), 3),
-                        "bbox": {"x": int(x), "y": int(y), "width": int(w), "height": int(h)},
+                        "bbox": _project_poly_to_orig_bbox(pts, "0"),
                         "orientation": "0_mr"
                     })
             preprocessing_applied.append("marathi_scan")
@@ -405,10 +418,19 @@ def extract_text_adaptive(
             hw_boxes = read_handwriting_with_easyocr(
                 reader,
                 hw_canvas,
-                scale=scale,
+                scale=1.0,
                 devanagari_digits_map=DEVANAGARI_DIGITS_MAP,
             )
             if hw_boxes:
+                for hb in hw_boxes:
+                    bx = hb.get("bbox") or {}
+                    hx, hy, hw, hh = bx.get("x", 0), bx.get("y", 0), bx.get("width", 0), bx.get("height", 0)
+                    if hw > 0 and hh > 0:
+                        poly = np.array(
+                            [[hx, hy], [hx + hw, hy], [hx + hw, hy + hh], [hx, hy + hh]],
+                            dtype=np.float32,
+                        )
+                        hb["bbox"] = _project_poly_to_orig_bbox(poly, "0")
                 all_raw_boxes.extend(hw_boxes)
                 preprocessing_applied.append("handwriting_ink_enhancement")
         except Exception as hw_err:
@@ -446,6 +468,8 @@ def extract_text_adaptive(
         "text": full_text,
         "confidence": round(mean_conf, 3),
         "word_boxes": merged_boxes,
+        "image_width": W_orig,
+        "image_height": H_orig,
         "quality": quality_report,
         "preprocessing_applied": preprocessing_applied,
         "pass_selected": "multi_orientation_fusion",

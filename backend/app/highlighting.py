@@ -176,7 +176,7 @@ def get_semantic_highlights(
     if not text or not text.strip() or query_embedding is None:
         return []
 
-    candidates = _generate_candidate_phrases(text, max_n=3)[:10]
+    candidates = _generate_candidate_phrases(text, max_n=3)[:6]
     if not candidates:
         return []
 
@@ -249,7 +249,6 @@ def get_text_bounding_boxes(
                 if len(ew) >= 2:
                     expanded_target_words.add(ew)
 
-    # Dynamic fallback for image dimensions if not pre-populated in database
     eff_w = image_width
     eff_h = image_height
     if eff_w <= 0 or eff_h <= 0:
@@ -262,72 +261,138 @@ def get_text_bounding_boxes(
             eff_w = 1000
             eff_h = 1333
 
-    clean_q_raw = query.strip().lower()
+    clean_q_raw = re.sub(r"\s+", " ", (query or "").strip().lower())
     clean_q_noprot = re.sub(r"^https?://(www\.)?", "", clean_q_raw)
+    query_sig_tokens = [
+        w.lower()
+        for w in re.findall(r"[a-zA-Z0-9\u0900-\u097F]+", clean_q_raw)
+        if len(w) >= 2 and w.lower() not in STOPWORDS
+    ]
 
-    matched_boxes = []
-    seen = set()
+    def _to_overlay(box: dict) -> dict | None:
+        w_text = box.get("text", "").strip()
+        bbox = box.get("bbox", {})
+        if not w_text or not bbox or bbox.get("width", 0) <= 0 or bbox.get("height", 0) <= 0:
+            return None
+        x, y, w, h = int(bbox["x"]), int(bbox["y"]), int(bbox["width"]), int(bbox["height"])
+        nx = max(0.0, min(1.0, round(x / eff_w, 4)))
+        ny = max(0.0, min(1.0, round(y / eff_h, 4)))
+        nw = max(0.0, min(1.0 - nx, round(w / eff_w, 4)))
+        nh = max(0.0, min(1.0 - ny, round(h / eff_h, 4)))
+        return {
+            "label": f"Text Match: {w_text}",
+            "type": "text_highlight",
+            "text": w_text,
+            "confidence": str(box.get("confidence", 0.95)),
+            "location_desc": "In-Image Text",
+            "bbox": {"x": x, "y": y, "width": w, "height": h},
+            "normalized_bbox": {"x": nx, "y": ny, "width": nw, "height": nh},
+            "data": f"Matched Text: {w_text}",
+        }
 
+    # Pre-tokenize valid boxes in existing order
+    parsed_boxes: list[tuple[dict, str, str, list[str]]] = []
     for box in word_boxes:
         w_text = box.get("text", "").strip()
-        if not w_text or len(w_text) < 2:
+        bbox = box.get("bbox", {})
+        if not w_text or len(w_text) < 2 or not bbox or bbox.get("width", 0) <= 0 or bbox.get("height", 0) <= 0:
             continue
-
-        w_lower = w_text.lower()
+        w_lower = re.sub(r"\s+", " ", w_text.lower())
         w_noprot = re.sub(r"^https?://(www\.)?", "", w_lower)
-        box_tokens = [w.lower() for w in re.findall(r"[a-zA-Z0-9\u0900-\u097F]+", w_lower)]
+        b_tokens = [w.lower() for w in re.findall(r"[a-zA-Z0-9\u0900-\u097F]+", w_lower)]
+        parsed_boxes.append((box, w_lower, w_noprot, b_tokens))
 
-        is_match = False
+    # 1. Exact Phrase / Full Query-Token Group Localization
+    # Prevents multi-word queries like "Examination Date" from falsely lighting up "Examination Hall".
+    phrase_hits: list[dict] = []
+    seen_keys: set[tuple[int, int, int, int]] = set()
 
-        # 1. Direct URL / Phrase matching in crowded documents
+    def _add_unique(box: dict) -> None:
+        bbox = box.get("bbox", {})
+        k = (int(bbox["x"]), int(bbox["y"]), int(bbox["width"]), int(bbox["height"]))
+        if k not in seen_keys:
+            ov = _to_overlay(box)
+            if ov:
+                seen_keys.add(k)
+                phrase_hits.append(ov)
+
+    for box, w_lower, w_noprot, b_tokens in parsed_boxes:
         if len(clean_q_raw) >= 3 and (clean_q_raw in w_lower or (len(clean_q_noprot) >= 4 and clean_q_noprot in w_noprot)):
-            is_match = True
+            _add_unique(box)
+        elif len(query_sig_tokens) >= 2 and all(qt in b_tokens for qt in query_sig_tokens):
+            _add_unique(box)
 
-        # 2. Token / Concept matching
-        if not is_match:
+    # Check adjacent split-word OCR boxes forming the contiguous phrase (e.g. ["Examination", "Date"])
+    if not phrase_hits and len(query_sig_tokens) >= 2:
+        n_q = len(query_sig_tokens)
+        phrase_str = " ".join(query_sig_tokens)
+        for i in range(len(parsed_boxes)):
+            window_boxes: list[dict] = []
+            window_tokens: list[str] = []
+            for j in range(i, min(len(parsed_boxes), i + n_q + 2)):
+                cur_box, _, _, cur_toks = parsed_boxes[j]
+                if window_boxes:
+                    prev_b = window_boxes[-1]["bbox"]
+                    cur_b = cur_box["bbox"]
+                    dy = abs((cur_b["y"] + cur_b["height"] * 0.5) - (prev_b["y"] + prev_b["height"] * 0.5))
+                    line_h = max(prev_b["height"], cur_b["height"], 12)
+                    # Same line or directly adjacent stacked line within reasonable proximity
+                    if dy > line_h * 2.2:
+                        break
+                window_boxes.append(cur_box)
+                window_tokens.extend(cur_toks)
+                if phrase_str in " ".join(window_tokens):
+                    for wb in window_boxes:
+                        _add_unique(wb)
+                    break
+
+    if phrase_hits:
+        return phrase_hits
+
+    # 2. Fallback: Whole-Token & Strict Fuzzy Matching (without greedy short-word substring leakage)
+    scored_candidates: list[tuple[int, dict]] = []
+    seen = set()
+
+    for box, w_lower, w_noprot, box_tokens in parsed_boxes:
+        if not box_tokens:
+            continue
+        is_match = False
+        overlap_count = sum(1 for tw in expanded_target_words if tw in box_tokens)
+        if overlap_count > 0:
+            is_match = True
+        elif len(clean_q_raw) >= 3 and clean_q_raw in w_lower:
+            is_match = True
+            overlap_count = max(1, len(query_sig_tokens))
+        else:
             for tw in expanded_target_words:
-                if tw in box_tokens:
+                # Only match substrings when token is long and unambiguous (>= 5 chars)
+                if len(tw) >= 5 and any((tw in bt or bt in tw) for bt in box_tokens if len(bt) >= 5):
                     is_match = True
+                    overlap_count += 1
                     break
-                # Substring matching for longer terms
-                if any((tw in bt or bt in tw) for bt in box_tokens if len(bt) >= 3 and len(tw) >= 3):
+                if len(tw) >= 5 and any(len(bt) >= 5 and SequenceMatcher(None, tw, bt).ratio() >= 0.84 for bt in box_tokens):
                     is_match = True
-                    break
-                # Fuzzy typo matching for OCR handwriting / camera errors
-                if any(len(tw) >= 4 and len(bt) >= 4 and SequenceMatcher(None, tw, bt).ratio() >= 0.75 for bt in box_tokens):
-                    is_match = True
+                    overlap_count += 1
                     break
 
         if is_match:
             bbox = box.get("bbox", {})
-            if not bbox or "x" not in bbox or bbox.get("width", 0) <= 0:
-                continue
-
-            x, y, w, h = int(bbox["x"]), int(bbox["y"]), int(bbox["width"]), int(bbox["height"])
-            box_key = (x, y, w, h)
+            box_key = (int(bbox["x"]), int(bbox["y"]), int(bbox["width"]), int(bbox["height"]))
             if box_key in seen:
                 continue
-            seen.add(box_key)
+            ov = _to_overlay(box)
+            if ov:
+                seen.add(box_key)
+                scored_candidates.append((overlap_count, ov))
 
-            norm_bbox = {
-                "x": round(x / eff_w, 4),
-                "y": round(y / eff_h, 4),
-                "width": round(w / eff_w, 4),
-                "height": round(h / eff_h, 4)
-            }
+    if not scored_candidates:
+        return []
 
-            matched_boxes.append({
-                "label": f"Text Match: {w_text}",
-                "type": "text_highlight",
-                "text": w_text,
-                "confidence": str(box.get("confidence", 0.95)),
-                "location_desc": "In-Image Text",
-                "bbox": {"x": x, "y": y, "width": w, "height": h},
-                "normalized_bbox": norm_bbox,
-                "data": f"Matched Text: {w_text}"
-            })
-
-    return matched_boxes
+    # When multiple tokens matched some boxes strongly and others weakly, keep best overlap tier
+    max_overlap = max(c[0] for c in scored_candidates)
+    if len(query_sig_tokens) >= 2 and max_overlap >= 2:
+        return [ov for cnt, ov in scored_candidates if cnt == max_overlap]
+    return [ov for _, ov in scored_candidates]
 
 
 def build_highlight_payload(
@@ -376,8 +441,8 @@ def build_highlight_payload(
             if query_embedding is not None
             else []
         )
-        # If preview had few terms, supplement from first 250 chars of full text
-        if len(highlight_terms) < 2 and query_embedding is not None:
+        # Only supplement from raw_text[:250] when preview yielded zero semantic concepts
+        if len(highlight_terms) == 0 and query_embedding is not None and preview != raw_text[:160].strip():
             full_terms = get_semantic_highlights(
                 query_embedding,
                 raw_text[:250],

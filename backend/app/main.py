@@ -41,6 +41,8 @@ from app.semantic_search import (
     append_single_embedding,
     remove_single_embedding,
     get_embedding_model,
+    encode_semantic_query,
+    has_ungrounded_gibberish,
 )
 from app.semantic_search import semantic_search as run_semantic_search
 from app.visual_detector import get_visual_detector
@@ -266,7 +268,18 @@ def get_image_metadata(
     if not current_user.get("is_admin", False) and row.get("user_id") != current_user.get("id"):
         raise HTTPException(404, "Document not found.")
 
-    return row
+    enriched = dict(row)
+    enriched["image_url"] = f"/uploads/{row['image_name']}"
+    word_boxes = database.get_image_ocr_boxes(image_id)
+    enriched["word_boxes"] = word_boxes
+    vis_info = _extract_visual_info(row)
+    ocr_visual_boxes = _build_ocr_visual_boxes(
+        word_boxes,
+        row.get("image_width", 0),
+        row.get("image_height", 0),
+    )
+    enriched["visual_objects"] = list(vis_info.get("visual_objects", [])) + ocr_visual_boxes
+    return enriched
 
 
 
@@ -538,6 +551,45 @@ class SearchRequest(BaseModel):
     entity_type: Optional[str] = None
 
 
+def _build_ocr_visual_boxes(word_boxes: list[dict] | None, img_w: int | None, img_h: int | None) -> list[dict]:
+    """Converts persisted OCR pixel bounding boxes into normalized visual overlay objects."""
+    if not word_boxes:
+        return []
+    eff_w = int(img_w or 0)
+    eff_h = int(img_h or 0)
+    if eff_w <= 0 or eff_h <= 0:
+        max_x = max(((b.get("bbox") or {}).get("x", 0) + (b.get("bbox") or {}).get("width", 0)) for b in word_boxes)
+        max_y = max(((b.get("bbox") or {}).get("y", 0) + (b.get("bbox") or {}).get("height", 0)) for b in word_boxes)
+        eff_w = max(1, int(max_x or 1000))
+        eff_h = max(1, int(max_y or 1000))
+
+    ocr_boxes: list[dict] = []
+    for wb in word_boxes:
+        bx = wb.get("bbox") or {}
+        bx_w = int(bx.get("width", 0) or 0)
+        bx_h = int(bx.get("height", 0) or 0)
+        if bx_w <= 0 or bx_h <= 0:
+            continue
+        bx_x = max(0, int(bx.get("x", 0) or 0))
+        bx_y = max(0, int(bx.get("y", 0) or 0))
+        nx = max(0.0, min(1.0, round(bx_x / float(eff_w), 4)))
+        ny = max(0.0, min(1.0, round(bx_y / float(eff_h), 4)))
+        nw = max(0.0, min(1.0 - nx, round(bx_w / float(eff_w), 4)))
+        nh = max(0.0, min(1.0 - ny, round(bx_h / float(eff_h), 4)))
+        txt = wb.get("text", "")
+        ocr_boxes.append({
+            "label": f"OCR Text: {txt}",
+            "type": "text_highlight",
+            "text": txt,
+            "confidence": str(wb.get("confidence", "")),
+            "location_desc": "In-Image Text",
+            "bbox": {"x": bx_x, "y": bx_y, "width": bx_w, "height": bx_h},
+            "normalized_bbox": {"x": nx, "y": ny, "width": nw, "height": nh},
+            "data": txt,
+        })
+    return ocr_boxes
+
+
 def _extract_visual_info(db_row: dict) -> dict:
     """Helper to format Phase 3/3B visual object metadata."""
     v_meta = db_row.get("visual_metadata", {})
@@ -609,7 +661,20 @@ def upload_image(
     dest_path = UPLOADS_DIR / safe_name
 
     # Normalize phone camera EXIF orientation & auto-downscale giant resolutions (>2560px)
+    # while preserving valid EXIF capture dates and GPS coordinates.
     try:
+        exif_bytes = b""
+        try:
+            exif_obj = pil_img.getexif()
+            if exif_obj and (len(exif_obj) > 0 or exif_obj.get_ifd(34853)):
+                if 274 in exif_obj:
+                    exif_obj[274] = 1
+                exif_bytes = exif_obj.tobytes()
+            elif pil_img.info.get("exif"):
+                exif_bytes = pil_img.info["exif"]
+        except Exception:
+            exif_bytes = pil_img.info.get("exif", b"") or b""
+
         pil_img = ImageOps.exif_transpose(pil_img)
         max_dim = 2560
         if max(pil_img.size) > max_dim:
@@ -617,12 +682,13 @@ def upload_image(
             new_size = (int(pil_img.width * scale), int(pil_img.height * scale))
             pil_img = pil_img.resize(new_size, PILImg.Resampling.LANCZOS)
 
+        save_kwargs = {"exif": exif_bytes} if exif_bytes else {}
         if suffix in [".jpg", ".jpeg"]:
-            pil_img.convert("RGB").save(dest_path, format="JPEG", quality=95)
+            pil_img.convert("RGB").save(dest_path, format="JPEG", quality=95, **save_kwargs)
         elif suffix == ".png":
             pil_img.save(dest_path, format="PNG")
         elif suffix == ".webp":
-            pil_img.save(dest_path, format="WEBP", quality=95)
+            pil_img.save(dest_path, format="WEBP", quality=95, **save_kwargs)
         else:
             with open(dest_path, "wb") as out:
                 out.write(data)
@@ -684,16 +750,20 @@ def upload_image(
         }
 
     # Synchronous Full Ingestion Mode (for single image scan & unit tests):
-    stego_text = extract_stego_text(dest_path)
-
-    # 2. Run OCR (Phase 1 & 2)
     try:
+        stego_text = extract_stego_text(dest_path)
+
+        # 2. Run OCR (Phase 1 & 2)
         ocr_res = extract_text_adaptive(dest_path)
         text = ocr_res.get("text", "")
         word_boxes = ocr_res.get("word_boxes", [])
     except FileNotFoundError as exc:
         dest_path.unlink(missing_ok=True)
         raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        dest_path.unlink(missing_ok=True)
+        print(f"[Upload OCR Error] Failed processing {safe_name}: {exc}", file=sys.stderr)
+        raise HTTPException(422, f"Document processing failed: {exc}") from exc
 
     if not text.strip():
         text = "(no text detected)"
@@ -756,6 +826,8 @@ def upload_image(
         file_modified_at=img_meta["file_modified_at"],
         exif_created_at=img_meta["exif_created_at"],
         primary_date=img_meta["primary_date"],
+        gps_latitude=img_meta.get("gps_latitude"),
+        gps_longitude=img_meta.get("gps_longitude"),
     )
     database.update_multimodal_payloads(
         image_id=row["id"],
@@ -774,8 +846,20 @@ def upload_image(
     )
     database.update_image_indexing_status(row["id"], "completed")
 
-    # 7. Heavy AI Tasks (BLIP Captioning + CLIP Region Indexing) executed in background
-    def _async_bg_tasks(img_id: int, img_name: str, p: Path):
+    # 7. Synchronous Visual Region Indexing (race-free immediate CLIP search readiness)
+    try:
+        v_search = get_visual_search_engine()
+        v_search.index_document(row["id"], safe_name, str(dest_path))
+        try:
+            from app.visual_refinement import get_visual_refiner
+            get_visual_refiner(v_search).invalidate_index_cache()
+        except Exception:
+            pass
+    except Exception as vis_idx_err:
+        print(f"[Upload Visual Index Warning] {vis_idx_err}")
+
+    # Heavy optional BLIP captioning remains asynchronous
+    def _async_bg_tasks(img_id: int, p: Path):
         try:
             cap = generate_caption(p)
             if cap:
@@ -791,10 +875,8 @@ def upload_image(
                     invalidate_search_cache()
         except Exception as e:
             print(f"[Background Task] BLIP warning: {e}")
-        v_search = get_visual_search_engine()
-        v_search.index_document(img_id, img_name, str(p))
 
-    background_tasks.add_task(_async_bg_tasks, row["id"], safe_name, dest_path)
+    background_tasks.add_task(_async_bg_tasks, row["id"], dest_path)
 
     # 8. Automatic Cross-Document Relationship Linking (safe & tenant-isolated)
     try:
@@ -808,6 +890,12 @@ def upload_image(
     invalidate_search_cache()
 
     vis_info = _extract_visual_info(row)
+    ocr_visual_boxes = _build_ocr_visual_boxes(
+        word_boxes,
+        img_meta.get("image_width", 0),
+        img_meta.get("image_height", 0),
+    )
+    combined_visual_objs = list(vis_info["visual_objects"]) + ocr_visual_boxes
 
     return {
         "id": row["id"],
@@ -818,12 +906,19 @@ def upload_image(
         "extracted_text": row["extracted_text"],
         "original_ocr_text": row.get("original_ocr_text", row["extracted_text"]),
         "cleaned_text": row.get("cleaned_text", row["extracted_text"]),
+        "word_boxes": word_boxes,
+        "ocr_confidence": ocr_res.get("confidence", 0.0),
+        "file_size_bytes": img_meta["file_size_bytes"],
+        "image_width": img_meta["image_width"],
+        "image_height": img_meta["image_height"],
+        "file_format": img_meta["file_format"],
+        "primary_date": img_meta["primary_date"],
         "blip_caption": blip_cap,
         "qr_payload": qr_res.get("qr_summary", ""),
         "stego_payload": stego_text,
         "entities": row.get("entities", entities),
-        "has_visual_objects": vis_info["has_visual_objects"],
-        "visual_objects": vis_info["visual_objects"],
+        "has_visual_objects": len(combined_visual_objs) > 0,
+        "visual_objects": combined_visual_objs,
         "visual_summary": vis_info["visual_summary"],
         "is_duplicate": bool(is_dupe),
         "canonical_image_id": canon_id,
@@ -875,8 +970,24 @@ def get_images(
             "user_id": r.get("user_id"),
             "indexing_status": r.get("indexing_status", "completed"),
             "is_demo": r.get("is_demo", 0),
+            "file_size_bytes": r.get("file_size_bytes", 0),
+            "image_width": r.get("image_width", 0),
+            "image_height": r.get("image_height", 0),
+            "file_format": r.get("file_format", ""),
+            "primary_date": r.get("primary_date", ""),
+            "qr_payload": r.get("qr_payload", ""),
+            "blip_caption": r.get("blip_caption", ""),
+            "pdf_url": f"/images/{r['id']}/export-pdf",
         }
-        item.update(_extract_visual_info(r))
+        vis_info = _extract_visual_info(r)
+        word_boxes = database.get_image_ocr_boxes(r["id"])
+        ocr_boxes = _build_ocr_visual_boxes(
+            word_boxes,
+            r.get("image_width", 0),
+            r.get("image_height", 0),
+        )
+        item.update(vis_info)
+        item["visual_objects"] = list(vis_info.get("visual_objects", [])) + ocr_boxes
         result.append(item)
     return result
 
@@ -899,6 +1010,11 @@ def delete_image_endpoint(
         raise HTTPException(500, "Failed to delete document.")
 
     remove_single_embedding(image_id)
+    try:
+        from app.visual_refinement import get_visual_refiner
+        get_visual_refiner().invalidate_index_cache()
+    except Exception:
+        pass
     invalidate_search_cache()
     return {"status": "success", "message": f"Document {image_id} deleted successfully."}
 
@@ -1333,29 +1449,41 @@ def search_images(
         "beach", "sky", "shirt", "shoes", "watch", "glasses", "flag", "trophy",
         "medal", "painting", "sketch", "watermark",
     }
-    is_visual_target_query = any(vk in clean_q_raw for vk in VISUAL_TARGET_KEYWORDS)
-    v_thresh = 0.190 if is_visual_target_query else 0.275
+    q_token_set = set(q_words_raw)
+    is_visual_target_query = bool(q_token_set & VISUAL_TARGET_KEYWORDS)
+    v_thresh = 0.245 if is_visual_target_query else 0.265
+    scoped_docs_for_ood = database.list_images(user_id=scoped_user_id)
+    is_gibberish_q = has_ungrounded_gibberish(body.query, scoped_docs_for_ood)
+
+    engine_errors: dict[str, str] = {}
 
     def _task_keyword():
         try:
             return run_search(body.query, user_id=scoped_user_id)
         except Exception as e:
-            print(f"[Search Engine] Keyword search warning: {e}")
+            print(f"[Search Engine] Keyword search error: {e}")
+            engine_errors["keyword"] = f"Keyword search unavailable: {e}"
             return {}
 
     def _task_semantic():
+        if is_gibberish_q:
+            return []
         try:
             return run_semantic_search(body.query, top_k=25, user_id=scoped_user_id)
         except Exception as e:
-            print(f"[Search Engine] Semantic search warning: {e}")
+            print(f"[Search Engine] Semantic search error: {e}")
+            engine_errors["semantic"] = f"Semantic search unavailable: {e}"
             return []
 
     def _task_visual():
+        if is_gibberish_q:
+            return []
         try:
             v_engine = get_visual_search_engine()
             return v_engine.search(body.query, top_k=30, threshold=v_thresh, user_id=scoped_user_id)
         except Exception as e:
-            print(f"[Search Engine] Visual search warning: {e}")
+            print(f"[Search Engine] Visual search error: {e}")
+            engine_errors["visual"] = f"Visual search unavailable: {e}"
             return []
 
     future_kw = _search_executor.submit(_task_keyword)
@@ -1365,6 +1493,13 @@ def search_images(
     kw_res = future_kw.result()
     sem_matches = future_sem.result()
     v_matches = future_vis.result() if future_vis else []
+
+    active_engine_count = 3 if future_vis is not None else 2
+    if len(engine_errors) >= active_engine_count or ("keyword" in engine_errors and "semantic" in engine_errors):
+        raise HTTPException(
+            status_code=503,
+            detail="Search service temporarily unavailable: " + "; ".join(engine_errors.values()),
+        )
 
     text_candidates: dict[int, dict] = {}
     for item in kw_res.get("results", []):
@@ -1562,8 +1697,8 @@ def search_images(
         # Case B: Text-Only Match
         elif has_text:
             raw_t = text_candidates[img_id]["score"]
-            # Reject weak semantic drift matches (< 0.40)
-            if not is_kw and raw_t < 0.40:
+            # Reject weak semantic drift matches (< 0.29) aligned with calibrated MiniLM floor
+            if not is_kw and raw_t < 0.29:
                 continue
             if is_kw and raw_t >= 0.98:
                 t_score = 1.00
@@ -1588,7 +1723,7 @@ def search_images(
             v_raw = visual_candidates[img_id]["score"]
             if is_numeric_query and v_raw < 0.300:
                 continue
-            min_cutoff = 0.190 if is_visual_target_query else 0.275
+            min_cutoff = 0.245 if is_visual_target_query else 0.265
             if v_raw < min_cutoff:
                 continue
             v_norm = round(_norm_vis_score(v_raw), 3)
@@ -1611,9 +1746,13 @@ def search_images(
             card_item["visual_summary"] = f"Matched {body.query} at {best_reg.get('location_desc', 'Document')}"
             card_item["similarity_score"] = v_norm
             card_item["search_type"] = "visual"
-        # Structured Entities for One-Tap Action Chips & Searchable PDF Export URL
+        # Structured Entities, Real Metadata, and Searchable PDF Export URL
         card_item["pdf_url"] = f"/images/{img_id}/export-pdf"
         card_item["indexing_status"] = db_row.get("indexing_status", "completed") if db_row else "completed"
+        card_item["file_size_bytes"] = db_row.get("file_size_bytes", 0) if db_row else 0
+        card_item["image_width"] = img_w
+        card_item["image_height"] = img_h
+        card_item["primary_date"] = db_row.get("primary_date", "") if db_row else ""
         if db_row and db_row.get("entities"):
             card_item["entities"] = db_row["entities"]
         else:
@@ -1707,11 +1846,19 @@ def search_images(
         reverse=True
     )
 
-    # Phase 5 Adaptive Dynamic Thresholding (tau_adaptive) to prevent Data Drift
-    all_fused_scores = [r.get("similarity_score", 0.0) for r in fused_results]
+    # Phase 5 Adaptive Dynamic Thresholding (tau_adaptive) without letting keyword=1.00 skew suppress valid semantic matches
+    semantic_scores = [
+        r.get("similarity_score", 0.0)
+        for r in fused_results
+        if r.get("search_type") in ("semantic", "multimodal")
+    ]
     custom_scorer = get_custom_scorer()
-    adaptive_cutoff = custom_scorer.compute_adaptive_threshold(body.query, all_fused_scores)
-    fused_results = [r for r in fused_results if r.get("similarity_score", 0.0) >= adaptive_cutoff]
+    raw_adaptive = custom_scorer.compute_adaptive_threshold(body.query, semantic_scores) if semantic_scores else 0.29
+    adaptive_cutoff = min(0.32, max(0.29, raw_adaptive))
+    fused_results = [
+        r for r in fused_results
+        if r.get("search_type") == "keyword" or r.get("similarity_score", 0.0) >= adaptive_cutoff
+    ]
 
     # If high-confidence text matches exist (keyword 1.00 or high semantic >= 0.85),
     # prune weak visual-only stragglers (< 0.50) to prevent false-positive drift
@@ -1749,11 +1896,14 @@ def search_images(
         "results": collapsed_results,
         "matched_images": collapsed_results,
     }
+    if engine_errors:
+        response["warnings"] = list(engine_errors.values())
 
-    # Store in LRU cache (capped at 128 queries)
-    if len(_search_cache) >= 128:
-        _search_cache.popitem(last=False)
-    _search_cache[cache_key] = response
+    # Store in LRU cache only when all engines completed without partial errors
+    if not engine_errors:
+        if len(_search_cache) >= 128:
+            _search_cache.popitem(last=False)
+        _search_cache[cache_key] = response
 
     return response
 
@@ -1777,17 +1927,48 @@ def search_semantic(
         }
 
     scoped_user_id = None if current_user.get("is_admin", False) else current_user.get("id")
-    sem_matches = run_semantic_search(body.query, top_k=25, user_id=scoped_user_id)
+    q_norm = re.sub(r"\s+", " ", (body.query or "").strip().lower())
+    sem_cache_key = ("semantic_only", q_norm, current_user.get("id"), bool(current_user.get("is_admin", False)))
+    if sem_cache_key in _search_cache:
+        return _search_cache[sem_cache_key]
+
+    try:
+        query_emb_np = None
+        if q_norm:
+            _, q_mat = encode_semantic_query(body.query)
+            query_emb_np = q_mat[0]
+        sem_matches = run_semantic_search(
+            body.query,
+            top_k=25,
+            user_id=scoped_user_id,
+            query_embedding=query_emb_np,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Semantic search service error: {exc}")
+
     formatted = []
-    for doc in sem_matches:
+    for idx_doc, doc in enumerate(sem_matches):
         img_id = doc.get("id")
         db_row = database.get_image_by_id(img_id, user_id=scoped_user_id) if img_id else None
         if not db_row:
             continue
 
         img_name = doc.get("image_name") or Path(doc.get("image_path", "")).name
-        raw_text = doc.get("cleaned_text") or doc.get("extracted_text", "")
-        h_data = build_highlight_payload(body.query, raw_text, search_type="semantic")
+        raw_text = (doc.get("cleaned_text") or doc.get("extracted_text") or "").strip()
+        if raw_text.lower() == "(no text detected)":
+            raw_text = (doc.get("qr_payload") or doc.get("blip_caption") or "").strip()
+        word_boxes = database.get_image_ocr_boxes(img_id)
+        img_w = db_row.get("image_width", 0)
+        img_h = db_row.get("image_height", 0)
+        h_data = build_highlight_payload(
+            body.query,
+            raw_text,
+            search_type="semantic",
+            query_embedding=query_emb_np if idx_doc < 3 else None,
+            word_boxes=word_boxes,
+            image_width=img_w,
+            image_height=img_h,
+        )
 
         item = {
             "id": img_id,
@@ -1796,15 +1977,30 @@ def search_semantic(
             "image_url": f"/uploads/{img_name}",
             "matched_text": raw_text,
             "similarity_score": doc.get("similarity_score", 0.0),
+            "search_type": "semantic",
+            "file_size_bytes": db_row.get("file_size_bytes", 0),
+            "image_width": img_w,
+            "image_height": img_h,
+            "primary_date": db_row.get("primary_date", ""),
+            "indexing_status": db_row.get("indexing_status", "completed"),
+            "pdf_url": f"/images/{img_id}/export-pdf",
+            "entities": db_row.get("entities") or {},
+            "qr_payload": db_row.get("qr_payload", ""),
         }
         item.update(h_data)
         item.update(_extract_visual_info(db_row))
+        item["match_reason"] = generate_match_reason(
+            query=body.query,
+            db_row=db_row,
+            search_type="semantic",
+            h_data=h_data,
+        )
         formatted.append(item)
 
     collapsed_formatted = collapse_duplicate_results(formatted)
     msg = "No relevant documents found." if len(collapsed_formatted) == 0 else f"Found {len(collapsed_formatted)} relevant document(s)."
 
-    return {
+    sem_response = {
         "query": body.query,
         "search_type": "semantic",
         "count": len(collapsed_formatted),
@@ -1813,6 +2009,10 @@ def search_semantic(
         "results": collapsed_formatted,
         "matched_images": collapsed_formatted,
     }
+    if len(_search_cache) >= 200:
+        _search_cache.popitem(last=False)
+    _search_cache[sem_cache_key] = sem_response
+    return sem_response
 
 
 @app.post("/search/visual_region")
@@ -1833,8 +2033,16 @@ def search_visual_region(
         }
 
     scoped_user_id = None if current_user.get("is_admin", False) else current_user.get("id")
-    v_engine = get_visual_search_engine()
-    v_matches = v_engine.search(body.query, top_k=25, threshold=0.24, user_id=scoped_user_id)
+    scoped_docs_for_ood = database.list_images(user_id=scoped_user_id)
+    if has_ungrounded_gibberish(body.query, scoped_docs_for_ood):
+        v_matches = []
+    else:
+        try:
+            v_engine = get_visual_search_engine()
+            v_matches = v_engine.search(body.query, top_k=25, threshold=0.245, user_id=scoped_user_id)
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"Visual search service error: {exc}")
+
     formatted = []
     for doc in v_matches:
         img_id = doc["id"]
@@ -1843,7 +2051,9 @@ def search_visual_region(
             continue
 
         img_name = doc["image_name"]
-        raw_text = doc.get("extracted_text", "")
+        raw_text = (doc.get("extracted_text") or "").strip()
+        if raw_text.lower() == "(no text detected)":
+            raw_text = ""
         best_reg = doc.get("best_region", {})
 
         visual_objects = [{
@@ -1856,7 +2066,7 @@ def search_visual_region(
             "data": f"Visual Match: {body.query} ({best_reg.get('confidence', 0.0):.2f})",
         }]
 
-        h_data = build_highlight_payload(body.query, raw_text, search_type="semantic")
+        h_data = build_highlight_payload(body.query, raw_text, search_type="keyword")
         item = {
             "id": doc["id"],
             "image_name": img_name,
@@ -1864,11 +2074,27 @@ def search_visual_region(
             "image_url": f"/uploads/{img_name}",
             "matched_text": raw_text,
             "similarity_score": doc["similarity_score"],
+            "search_type": "visual",
+            "file_size_bytes": db_row.get("file_size_bytes", 0),
+            "image_width": db_row.get("image_width", 0),
+            "image_height": db_row.get("image_height", 0),
+            "primary_date": db_row.get("primary_date", ""),
+            "indexing_status": db_row.get("indexing_status", "completed"),
+            "pdf_url": f"/images/{img_id}/export-pdf",
+            "entities": db_row.get("entities") or {},
+            "qr_payload": db_row.get("qr_payload", ""),
             "has_visual_objects": True,
             "visual_objects": visual_objects,
-            "visual_summary": f"Detected 1 sub-region match at {best_reg.get('location_desc', 'Region')}",
+            "visual_summary": f"Matched {body.query} at {best_reg.get('location_desc', 'Document')}",
         }
         item.update(h_data)
+        item["match_reason"] = generate_match_reason(
+            query=body.query,
+            db_row=db_row,
+            search_type="visual",
+            h_data=h_data,
+            best_region=best_reg,
+        )
         formatted.append(item)
 
     collapsed_formatted = collapse_duplicate_results(formatted)
@@ -2048,6 +2274,40 @@ def stego_crypto_bind(
         "stego_output_file": stego_out_path.name,
         "generated_signature": sig_hex,
         "status": "ED25519_SIG_BOUND_TO_PIXELS",
+    }
+
+
+@app.get("/patentable/stego-verify/{image_id}")
+def stego_crypto_verify(
+    image_id: int,
+    current_user: dict = Depends(auth.get_current_user),
+):
+    """
+    Verifies the Ed25519 signature embedded in PNG pixel LSBs against the image's
+    MSB pixels, OCR text, and extracted entities.
+    """
+    row = database.get_image(image_id)
+    if not row:
+        raise HTTPException(404, "Image not found")
+    if not current_user.get("is_admin", False) and row.get("user_id") != current_user.get("id"):
+        raise HTTPException(403, "Tenant access denied: You do not have permission to access another user's document.")
+
+    img_path = Path(row["image_path"])
+    signed_sibling = img_path.with_name(f"{img_path.stem}_signed.png")
+    target_path = img_path if img_path.suffix.lower() == ".png" else signed_sibling
+    if not target_path.is_file():
+        raise HTTPException(404, "Signed lossless PNG file not found on disk.")
+
+    from app.steganography import extract_stego_text
+
+    entities = row.get("entities", {})
+    ocr_text = row.get("extracted_text", "")
+    extracted_stego = extract_stego_text(target_path)
+    res = stego_crypto_binding.verify_crypto_binding_signature(target_path, extracted_stego, ocr_text, entities)
+    return {
+        "image_id": image_id,
+        "verified_file": target_path.name,
+        **res,
     }
 
 

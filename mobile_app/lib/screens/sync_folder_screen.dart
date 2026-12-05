@@ -417,6 +417,7 @@ class _SyncFolderScreenState extends State<SyncFolderScreen> {
       });
 
       int successCount = 0;
+      int failedCount = 0;
       for (int i = 0; i < toUpload.length; i++) {
         if (!_syncing) break;
         final f = toUpload[i];
@@ -431,13 +432,24 @@ class _SyncFolderScreenState extends State<SyncFolderScreen> {
           final bytes = await f.readAsBytes();
           await _api.uploadImageBytes(bytes, name, asyncProcessing: true);
           successCount++;
-        } catch (_) {}
+        } on AuthExpiredException catch (e) {
+          if (!mounted) return;
+          setState(() {
+            _syncing = false;
+            _syncStatus = e.message;
+          });
+          return;
+        } catch (_) {
+          failedCount++;
+        }
       }
 
       if (mounted) {
         setState(() {
           _syncing = false;
-          _syncStatus = 'Successfully synced $successCount documents from directory! ($alreadySynced was already cached)';
+          _syncStatus = failedCount > 0
+              ? 'Synced $successCount, $failedCount failed from directory. ($alreadySynced cached)'
+              : 'Successfully synced $successCount documents from directory! ($alreadySynced was already cached)';
         });
         _startBackgroundPoller(successCount);
       }
@@ -502,7 +514,7 @@ class _SyncFolderScreenState extends State<SyncFolderScreen> {
       final result = await FilePicker.pickFiles(
         allowMultiple: true,
         type: FileType.custom,
-        allowedExtensions: ['jpg', 'jpeg', 'png', 'webp', 'pdf'],
+        allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'],
         withData: true,
       );
 
@@ -539,10 +551,14 @@ class _SyncFolderScreenState extends State<SyncFolderScreen> {
       });
 
       int successCount = 0;
+      int failedCount = 0;
       for (int i = 0; i < toUpload.length; i++) {
         if (!_syncing) break;
         final f = toUpload[i];
-        if (f.bytes == null) continue;
+        if (f.bytes == null) {
+          failedCount++;
+          continue;
+        }
 
         setState(() {
           _syncedFiles = i + 1;
@@ -552,13 +568,24 @@ class _SyncFolderScreenState extends State<SyncFolderScreen> {
         try {
           await _api.uploadImageBytes(f.bytes!, f.name, asyncProcessing: true);
           successCount++;
-        } catch (_) {}
+        } on AuthExpiredException catch (e) {
+          if (!mounted) return;
+          setState(() {
+            _syncing = false;
+            _syncStatus = e.message;
+          });
+          return;
+        } catch (_) {
+          failedCount++;
+        }
       }
 
       if (mounted) {
         setState(() {
           _syncing = false;
-          _syncStatus = 'Uploaded $successCount new files successfully! ($alreadySynced skipped)';
+          _syncStatus = failedCount > 0
+              ? 'Uploaded $successCount new files ($failedCount failed, $alreadySynced skipped).'
+              : 'Uploaded $successCount new files successfully! ($alreadySynced skipped)';
         });
         _startBackgroundPoller(successCount);
       }

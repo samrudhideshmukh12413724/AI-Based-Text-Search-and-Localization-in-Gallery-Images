@@ -70,6 +70,10 @@ class SearchResult {
   final Map<String, dynamic>? entities;
   final String indexingStatus;
   final String? matchReason;
+  final int fileSizeBytes;
+  final int imageWidth;
+  final int imageHeight;
+  final String primaryDate;
 
   SearchResult({
     required this.id,
@@ -90,6 +94,10 @@ class SearchResult {
     this.entities,
     this.indexingStatus = 'completed',
     this.matchReason,
+    this.fileSizeBytes = 0,
+    this.imageWidth = 0,
+    this.imageHeight = 0,
+    this.primaryDate = '',
   });
 
   factory SearchResult.fromJson(
@@ -127,6 +135,10 @@ class SearchResult {
       entities: rawEntities,
       indexingStatus: (json['indexing_status'] as String?) ?? 'completed',
       matchReason: json['match_reason'] as String?,
+      fileSizeBytes: (json['file_size_bytes'] as num?)?.toInt() ?? 0,
+      imageWidth: (json['image_width'] as num?)?.toInt() ?? 0,
+      imageHeight: (json['image_height'] as num?)?.toInt() ?? 0,
+      primaryDate: (json['primary_date'] as String?) ?? '',
     );
   }
 }

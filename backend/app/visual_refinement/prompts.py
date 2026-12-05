@@ -19,20 +19,10 @@ def sanitize_query(query: str) -> str:
 
 def build_prompt_ensemble(query: str) -> List[str]:
     """
-    Generates a deterministic generic prompt ensemble for an arbitrary visual query Q.
-    
-    Templates:
-      1. Q
-      2. 'a photo of {Q}'
-      3. 'an image containing {Q}'
-      4. 'a photo or image of {Q}'
-      5. 'an official {Q}'
-      6. 'a document containing {Q}'
-    
-    Guarantees:
-      - Deterministic ordering
-      - Open-vocabulary: works for any natural language visual query
-      - Safe fallback on empty/whitespace queries
+    Generates a deterministic domain-neutral prompt ensemble for an arbitrary visual query Q.
+
+    Avoids biasing photographic or scene queries toward paper/document textures while preserving
+    recognition of visual objects inside documents and photos alike.
     """
     clean_q = sanitize_query(query)
     if not clean_q:
@@ -41,9 +31,7 @@ def build_prompt_ensemble(query: str) -> List[str]:
     return [
         clean_q,
         f"a photo of {clean_q}",
-        f"an image containing {clean_q}",
-        f"a photo or image of {clean_q}",
-        f"an official {clean_q}",
-        f"a document containing {clean_q}",
-        f"an official document containing {clean_q}",
+        f"an image of {clean_q}",
+        f"a picture showing {clean_q}",
+        f"a clear visual depiction of {clean_q}",
     ]

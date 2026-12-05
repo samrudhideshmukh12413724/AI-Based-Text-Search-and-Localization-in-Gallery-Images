@@ -26,14 +26,14 @@ class ConnectionErrorView extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Enter your local LAN IP (e.g. 192.168.1.3:8000) or Cloudflare tunnel URL:',
+              'Enter your cloud IP (e.g. http://98.94.207.213:8000) or local LAN IP:',
               style: TextStyle(fontSize: 12.5, color: AppTheme.textSecondary),
             ),
             const SizedBox(height: 12),
             TextField(
               controller: controller,
               decoration: const InputDecoration(
-                hintText: 'https://xxx.trycloudflare.com',
+                hintText: 'http://98.94.207.213:8000',
                 contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               ),
             ),

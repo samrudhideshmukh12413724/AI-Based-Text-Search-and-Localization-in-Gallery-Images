@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import '../models/search_result.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/document_card.dart';
+import 'auth_screen.dart';
 import 'camera_scan_screen.dart';
 import 'document_detail_screen.dart';
 import 'gallery_import_screen.dart';
@@ -26,7 +28,8 @@ class _DashboardTabState extends State<DashboardTab> {
   final TextEditingController _searchController = TextEditingController();
   List<Map<String, dynamic>> _recentDocs = [];
   bool _loadingDocs = true;
-  bool _isConnected = true;
+  bool _isConnected = false;
+  String? _connectionError;
   String _activeFilter = 'All Files';
 
   @override
@@ -42,7 +45,10 @@ class _DashboardTabState extends State<DashboardTab> {
   }
 
   Future<void> _checkServerAndLoadDocuments() async {
-    setState(() => _loadingDocs = true);
+    setState(() {
+      _loadingDocs = true;
+      _connectionError = null;
+    });
     try {
       await _api.findWorkingBaseUrl();
       final docs = await _api.fetchTenantDocuments();
@@ -50,13 +56,22 @@ class _DashboardTabState extends State<DashboardTab> {
         setState(() {
           _recentDocs = docs;
           _isConnected = true;
+          _connectionError = null;
           _loadingDocs = false;
         });
       }
-    } catch (_) {
+    } on AuthExpiredException catch (e) {
+      if (mounted) {
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => AuthScreen(initialNotice: e.message)),
+          (route) => false,
+        );
+      }
+    } catch (e) {
       if (mounted) {
         setState(() {
           _isConnected = false;
+          _connectionError = ApiService.cleanErrorMessage(e);
           _loadingDocs = false;
         });
       }
@@ -99,7 +114,7 @@ class _DashboardTabState extends State<DashboardTab> {
                         style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppTheme.textPrimary),
                       ),
                       Text(
-                        ApiService.isLoggedIn ? 'Vault #${ApiService.currentUserId}' : 'Guest Mode (Public Vault)',
+                        ApiService.isLoggedIn ? ApiService.vaultDisplayLabel : 'Guest Mode (Isolated Vault)',
                         style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
                       ),
                     ],
@@ -127,11 +142,17 @@ class _DashboardTabState extends State<DashboardTab> {
               ),
               ListTile(
                 leading: const Icon(Icons.logout_rounded, color: AppTheme.error),
-                title: const Text('Sign Out', style: TextStyle(color: AppTheme.error, fontWeight: FontWeight.bold)),
-                onTap: () {
-                  _api.logout();
-                  Navigator.pop(ctx);
-                  _checkServerAndLoadDocuments();
+                title: Text(
+                  ApiService.isLoggedIn ? 'Sign Out' : 'Switch to Sign In',
+                  style: const TextStyle(color: AppTheme.error, fontWeight: FontWeight.bold),
+                ),
+                onTap: () async {
+                  await _api.logout();
+                  if (!mounted) return;
+                  Navigator.of(context).pushAndRemoveUntil(
+                    MaterialPageRoute(builder: (_) => const AuthScreen()),
+                    (route) => false,
+                  );
                 },
               ),
             ],
@@ -157,7 +178,7 @@ class _DashboardTabState extends State<DashboardTab> {
             const SizedBox(height: 12),
             TextField(
               controller: controller,
-              decoration: const InputDecoration(hintText: 'https://xxx.trycloudflare.com'),
+              decoration: const InputDecoration(hintText: 'http://98.94.207.213:8000'),
             ),
           ],
         ),
@@ -452,7 +473,38 @@ class _DashboardTabState extends State<DashboardTab> {
                   height: 154,
                   child: _loadingDocs
                       ? const Center(child: CircularProgressIndicator(color: AppTheme.primary))
-                      : _recentDocs.isNotEmpty
+                      : !_isConnected
+                          ? Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.symmetric(horizontal: 16),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFEF2F2),
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(color: const Color(0xFFFECACA)),
+                              ),
+                              child: Center(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.wifi_off_rounded, size: 32, color: AppTheme.error),
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      _connectionError ?? 'Backend server is unreachable.',
+                                      textAlign: TextAlign.center,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 12.5, color: AppTheme.error, fontWeight: FontWeight.w600),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    TextButton(
+                                      onPressed: _checkServerAndLoadDocuments,
+                                      child: const Text('Retry Connection'),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            )
+                          : _recentDocs.isNotEmpty
                           ? ListView.separated(
                               scrollDirection: Axis.horizontal,
                               itemCount: _recentDocs.length > 8 ? 8 : _recentDocs.length,
@@ -463,20 +515,43 @@ class _DashboardTabState extends State<DashboardTab> {
                                 final rawUrl = doc['image_url'] as String? ?? '';
                                 final fullUrl = rawUrl.startsWith('http') ? rawUrl : '${ApiService.baseUrl}$rawUrl';
                                 final text = doc['extracted_text'] as String? ?? '';
+                                final bytes = (doc['file_size_bytes'] as num?)?.toInt() ?? 0;
+                                final sizeLabel = bytes > 0
+                                    ? (bytes < 1024 * 1024
+                                        ? '${(bytes / 1024).toStringAsFixed(0)} KB'
+                                        : '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB')
+                                    : 'Synced';
+                                final dateVal = (doc['primary_date'] as String?) ?? '';
+                                final entities = doc['entities'] as Map<String, dynamic>?;
+                                final imgW = (doc['image_width'] as num?)?.toInt();
+                                final imgH = (doc['image_height'] as num?)?.toInt();
+                                final rawVis = (doc['visual_objects'] as List<dynamic>?) ?? const [];
+                                final visObjs = rawVis
+                                    .whereType<Map<String, dynamic>>()
+                                    .map(VisualObject.fromJson)
+                                    .toList();
 
                                 return DocumentCard(
                                   filename: name,
                                   imageUrl: fullUrl,
-                                  subtitle: 'Recent • Indexed',
+                                  subtitle: '${dateVal.isNotEmpty ? dateVal : 'Recent'} • $sizeLabel',
                                   onTap: () {
                                     Navigator.of(context).push(
                                       MaterialPageRoute(
                                         builder: (_) => DocumentDetailScreen(
+                                          imageId: (doc['id'] as num?)?.toInt(),
                                           title: name,
                                           imageUrl: fullUrl,
                                           extractedText: text,
+                                          qrPayload: doc['qr_payload'] as String?,
+                                          visualObjects: visObjs,
+                                          entities: entities,
                                           fileType: name.toLowerCase().endsWith('.pdf') ? 'PDF' : 'IMAGE',
-                                          date: 'Recent',
+                                          fileSize: sizeLabel,
+                                          date: dateVal.isNotEmpty ? dateVal : 'Recent',
+                                          imageWidth: imgW,
+                                          imageHeight: imgH,
+                                          onDeleted: _checkServerAndLoadDocuments,
                                         ),
                                       ),
                                     );

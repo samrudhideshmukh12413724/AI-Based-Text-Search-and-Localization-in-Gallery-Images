@@ -64,19 +64,19 @@ class VisualSearchEngine:
                 features = features.last_hidden_state[:, 0]
             elif not isinstance(features, torch.Tensor):
                 features = features[0]
-            features = features / features.norm(p=2, dim=-1, keepdim=True)
-        return features.cpu().numpy().astype(np.float32)
+            norms = features.norm(p=2, dim=-1, keepdim=True).clamp(min=1e-12)
+            features = features / norms
+        out = features.cpu().numpy().astype(np.float32)
+        if not np.all(np.isfinite(out)):
+            raise ValueError("CLIP image embedding contains NaN or Inf values.")
+        return out
 
     def encode_query(self, query: str) -> np.ndarray:
         """Encodes a natural language visual query into a normalized 512-dim vector with prompt ensembling."""
-        clean_q = query.strip()
-        # Prompt ensemble templates
-        prompts = [
-            f"a document containing {clean_q}",
-            f"a photo or image of {clean_q}",
-            f"an official {clean_q}",
-            f"{clean_q}"
-        ]
+        from app.visual_refinement.prompts import build_prompt_ensemble
+        prompts = build_prompt_ensemble(query)
+        if not prompts:
+            return np.zeros((1, 512), dtype=np.float32)
 
         text_inputs = self.tokenizer(prompts, padding=True, return_tensors="pt").to(self.device)
         with torch.no_grad():
@@ -87,12 +87,15 @@ class VisualSearchEngine:
                 text_features = text_features.last_hidden_state[:, 0]
             elif not isinstance(text_features, torch.Tensor):
                 text_features = text_features[0]
-            text_features = text_features / text_features.norm(p=2, dim=-1, keepdim=True)
+            text_features = text_features / text_features.norm(p=2, dim=-1, keepdim=True).clamp(min=1e-12)
             # Average prompts and re-normalize
             ensemble_vec = text_features.mean(dim=0, keepdim=True)
-            ensemble_vec = ensemble_vec / ensemble_vec.norm(p=2, dim=-1, keepdim=True)
+            ensemble_vec = ensemble_vec / ensemble_vec.norm(p=2, dim=-1, keepdim=True).clamp(min=1e-12)
 
-        return ensemble_vec.cpu().numpy().astype(np.float32)
+        out = ensemble_vec.cpu().numpy().astype(np.float32)
+        if not np.all(np.isfinite(out)):
+            raise ValueError("CLIP query embedding contains NaN or Inf values.")
+        return out
 
     def index_document(self, image_id: int, image_name: str, image_path: str) -> int:
         """Extracts candidate visual regions from an image, generates embeddings, and saves to database."""
@@ -158,7 +161,11 @@ class VisualSearchEngine:
 
         for r in all_regions:
             emb_blob = r["embedding_blob"]
+            if not emb_blob or len(emb_blob) != 512 * 4:
+                continue
             vec = np.frombuffer(emb_blob, dtype=np.float32).reshape(1, 512)
+            if not np.all(np.isfinite(vec)):
+                continue
             sim = float(np.dot(query_vec, vec.T)[0, 0])
 
             img_id = r["image_id"]

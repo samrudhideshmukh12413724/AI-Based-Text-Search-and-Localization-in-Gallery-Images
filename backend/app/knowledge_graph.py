@@ -15,7 +15,7 @@ def generate_document_knowledge_graph(user_id: int = 1) -> Dict[str, Any]:
     Constructs a global Knowledge Graph (Nodes = Documents & Entities, Edges = Relationships)
     representing cross-document links across the user's document repository.
     """
-    images = database.list_images()
+    images = database.list_images(user_id=user_id)
     nodes: List[Dict[str, Any]] = []
     edges: List[Dict[str, Any]] = []
     
