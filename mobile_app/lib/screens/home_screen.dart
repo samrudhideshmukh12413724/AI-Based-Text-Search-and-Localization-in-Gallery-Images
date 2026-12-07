@@ -144,9 +144,6 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final file = await _picker.pickImage(
         source: ImageSource.gallery,
-        maxWidth: 1600,
-        maxHeight: 1600,
-        imageQuality: 88,
       );
       if (file == null) return;
       final bytes = await file.readAsBytes();
