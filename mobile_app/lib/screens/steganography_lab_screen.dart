@@ -103,6 +103,17 @@ class LsbStegoDemoHelper {
   static Future<({bool found, String text, String format})> decryptImageBytes(
     Uint8List imageBytes,
   ) async {
+    if (imageBytes.length >= 3 &&
+        imageBytes[0] == 0xFF &&
+        imageBytes[1] == 0xD8 &&
+        imageBytes[2] == 0xFF) {
+      return (
+        found: false,
+        text: '',
+        format: 'JPEG (lossy compression strips pixel LSBs; use original PNG)',
+      );
+    }
+
     if (imageBytes.length > _bmpHeaderSize &&
         imageBytes[0] == 0x42 &&
         imageBytes[1] == 0x4D) {
@@ -309,9 +320,13 @@ class LsbStegoDemoHelper {
     final maxBytes =
         (lsbStream.length ~/ 8) < 512 ? (lsbStream.length ~/ 8) : 512;
     final legacyBytes = <int>[];
+    bool foundNullTerminator = false;
     for (int i = 0; i < maxBytes; i++) {
       final b = readByte(i);
-      if (b == 0) break;
+      if (b == 0) {
+        foundNullTerminator = true;
+        break;
+      }
       if ((b >= 32 && b <= 126) || b == 9 || b == 10 || b == 13) {
         legacyBytes.add(b);
       } else {
@@ -320,17 +335,27 @@ class LsbStegoDemoHelper {
     }
 
     var legacy = ascii.decode(legacyBytes, allowInvalid: true);
+    bool foundDelimiter = false;
     const delimiters = ['#####', '====', '<<END>>', '[END]', r'$t3g0'];
     for (final delim in delimiters) {
       final idx = legacy.indexOf(delim);
       if (idx != -1) {
         legacy = legacy.substring(0, idx);
+        foundDelimiter = true;
         break;
       }
     }
     legacy = legacy.trim();
 
-    if (legacy.length >= 4 && RegExp(r'[A-Za-z0-9]').hasMatch(legacy)) {
+    final hasCryptoPrefix =
+        legacy.startsWith('ED25519_SIG:') || legacy.startsWith('ZK_HMAC');
+    final isRepeatedNoise =
+        legacy.isNotEmpty && RegExp(r'^(.)\1+$').hasMatch(legacy);
+
+    if (!isRepeatedNoise &&
+        (foundNullTerminator || foundDelimiter || hasCryptoPrefix) &&
+        legacy.length >= 4 &&
+        RegExp(r'[A-Za-z0-9]').hasMatch(legacy)) {
       return (
         found: true,
         text: legacy,
@@ -578,7 +603,10 @@ class _SteganographyLabScreenState extends State<SteganographyLabScreen> {
                             Text(
                               _pickedHasHiddenData!
                                   ? 'Decrypted Hidden Text (${_pickedFormat ?? 'LSB'}):'
-                                  : 'No hidden LSB steganography data found in this image.',
+                                  : (_pickedFormat != null &&
+                                          _pickedFormat!.startsWith('JPEG'))
+                                      ? _pickedFormat!
+                                      : 'No hidden LSB steganography data found in this image.',
                               style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w800,

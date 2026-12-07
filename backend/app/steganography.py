@@ -81,7 +81,7 @@ def _extract_from_flat_stream(flat: np.ndarray) -> str:
         candidate = legacy_bytes[:end_idx]
         if all((32 <= b <= 126) or b in (9, 10, 13) for b in candidate):
             text = candidate.decode("ascii", errors="ignore").strip()
-            if len(text) >= 4 and any(c.isalnum() for c in text):
+            if len(text) >= 4 and len(set(text)) > 1 and any(c.isalnum() for c in text):
                 return text
 
     return ""
