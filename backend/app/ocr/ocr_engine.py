@@ -246,7 +246,8 @@ def extract_text_adaptive(
     H_orig, W_orig = img.shape[:2]
 
     # Step 1: Scale down huge camera photos for fast CPU processing (preserves aspect ratio)
-    scale = 1600.0 / max(H_orig, W_orig) if max(H_orig, W_orig) > 1600 else 1.0
+    max_dim = int(os.getenv("OCR_MAX_DIM", "1600"))
+    scale = float(max_dim) / max(H_orig, W_orig) if max(H_orig, W_orig) > max_dim else 1.0
     if scale < 1.0:
         scaled = cv2.resize(img, (int(W_orig * scale), int(H_orig * scale)), interpolation=cv2.INTER_AREA)
     else:
@@ -355,7 +356,8 @@ def extract_text_adaptive(
     # the document is already upright (e.g. PAN card, ID, receipt, invoice).
     # Accept 0° immediately for a 4x-10x ingestion speedup.
     # Only evaluate alternative rotations if 0° detected sparse/unconfident text.
-    if (len(valid_words_0) >= 5) or (len(valid_words_0) >= 4 and score_0 >= 12.0):
+    fast_ocr_mode = os.getenv("OCR_FAST_MODE", "0").strip().lower() in ("1", "true", "yes", "on")
+    if (len(valid_words_0) >= 5) or (len(valid_words_0) >= 4 and score_0 >= 12.0) or (fast_ocr_mode and (len(valid_words_0) >= 2 or len(boxes_0) == 0)):
         all_raw_boxes = boxes_0
         preprocessing_applied.append("orientation_0_confident")
     else:
@@ -499,7 +501,7 @@ def extract_text_adaptive(
     # apply stroke-preserving ink enhancement and handwriting-profile OCR.
     t_hw = 0.0
     valid_words = [b["text"] for b in all_raw_boxes if len(b["text"]) >= 2 and any(c.isalnum() for c in b["text"])]
-    if len(valid_words) < 3 or (quality_report.get("is_low_contrast") and len(valid_words) < 5):
+    if not fast_ocr_mode and (len(valid_words) < 3 or (quality_report.get("is_low_contrast") and len(valid_words) < 5)):
         t_hw_start = time.perf_counter()
         try:
             from app.ocr.handwriting import enhance_handwritten_ink, read_handwriting_with_easyocr
