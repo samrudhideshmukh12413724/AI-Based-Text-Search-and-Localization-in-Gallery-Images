@@ -5,9 +5,11 @@ import android.content.ActivityNotFoundException
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -155,7 +157,8 @@ class MainActivity : FlutterActivity() {
                 }
 
                 "getUpdatesDir" -> {
-                    val dir = File(cacheDir, "updates").apply { mkdirs() }
+                    val base = getExternalFilesDir(null) ?: filesDir
+                    val dir = File(base, "updates").apply { mkdirs() }
                     result.success(dir.absolutePath)
                 }
 
@@ -166,9 +169,20 @@ class MainActivity : FlutterActivity() {
                         return@setMethodCallHandler
                     }
                     try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                            val permIntent = Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName")
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(permIntent)
+                            result.success("PERMISSION_NEEDED")
+                            return@setMethodCallHandler
+                        }
                         val file = File(path)
-                        if (!file.exists()) {
-                            result.error("FILE_NOT_FOUND", "Downloaded APK file not found.", null)
+                        if (!file.exists() || file.length() < 1024) {
+                            result.error("FILE_NOT_FOUND", "Downloaded APK file is missing or incomplete.", null)
                             return@setMethodCallHandler
                         }
                         val uri = FileProvider.getUriForFile(
@@ -182,7 +196,7 @@ class MainActivity : FlutterActivity() {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         startActivity(intent)
-                        result.success(true)
+                        result.success("STARTED")
                     } catch (e: Exception) {
                         result.error("INSTALL_FAILED", e.message ?: "Unable to launch installer.", null)
                     }

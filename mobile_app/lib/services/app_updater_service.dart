@@ -107,9 +107,33 @@ class AppUpdaterService {
       }
       await sink.flush();
       await sink.close();
+
+      if (total > 0 && received != total) {
+        await targetFile.delete();
+        throw Exception(
+          'Download interrupted ($received of $total bytes received). Please try again.',
+        );
+      }
+
+      final raf = await targetFile.open();
+      final magic = await raf.read(2);
+      await raf.close();
+      if (magic.length < 2 || magic[0] != 0x50 || magic[1] != 0x4B) {
+        await targetFile.delete();
+        throw Exception('Downloaded file is not a valid APK archive.');
+      }
+
       onProgress(1.0);
 
-      await _channel.invokeMethod<bool>('installApk', {'path': targetFile.absolute.path});
+      final installStatus = await _channel.invokeMethod<String>(
+        'installApk',
+        {'path': targetFile.absolute.path},
+      );
+      if (installStatus == 'PERMISSION_NEEDED') {
+        throw Exception(
+          'Please enable "Allow from this source" in Android Settings, then tap Update Now again.',
+        );
+      }
     } finally {
       client.close();
     }
