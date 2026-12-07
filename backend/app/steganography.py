@@ -15,7 +15,18 @@ import numpy as np
 
 _STEGO_MAGIC = b"DLS1"
 _LEGACY_PREFIXES = ("ED25519_SIG:", "ZK_HMAC")
-_COMMON_DELIMITERS = (b"#####", b"====", b"<<END>>", b"[END]", b"$t3g0")
+_COMMON_DELIMITERS = (
+    b"#####",
+    b"====",
+    b"<<END>>",
+    b"[END]",
+    b"$t3g0",
+    b"###",
+    b"$$$",
+    b"~~~",
+    b"|||",
+    b"<END>",
+)
 
 
 def compute_document_hash(image_input: Union[str, Path, np.ndarray]) -> str:
@@ -35,54 +46,76 @@ def compute_document_hash(image_input: Union[str, Path, np.ndarray]) -> str:
 
 
 def _extract_from_flat_stream(flat: np.ndarray) -> str:
-    """Attempts DLS1, cryptographic legacy prefix, and delimited ASCII extraction on a 1D uint8 channel stream."""
+    """Attempts DLS1, length-prefixed, crypto prefix, and delimited ASCII extraction on a 1D uint8 channel stream (MSB-first & LSB-first)."""
     if flat.size < 64:
         return ""
 
-    # 1. Check 8-byte DLS1 header (4-byte magic + 4-byte length)
-    header_bits = (flat[:64] & 1).astype(np.uint8)
-    header_bytes = np.packbits(header_bits).tobytes()
+    for bitorder in ("big", "little"):
+        # 1. Check 8-byte DLS1 header (4-byte magic + 4-byte length)
+        header_bits = (flat[:64] & 1).astype(np.uint8)
+        header_bytes = np.packbits(header_bits, bitorder=bitorder).tobytes()
 
-    if header_bytes[:4] == _STEGO_MAGIC:
-        payload_len = struct.unpack(">I", header_bytes[4:8])[0]
-        total_bytes = 8 + payload_len + 4
-        total_bits = total_bytes * 8
-        if 0 <= payload_len <= 1_000_000 and total_bits <= flat.size:
-            packet_bits = (flat[:total_bits] & 1).astype(np.uint8)
-            packet_bytes = np.packbits(packet_bits).tobytes()
-            utf8_bytes = packet_bytes[8 : 8 + payload_len]
-            stored_crc = struct.unpack(">I", packet_bytes[8 + payload_len : 12 + payload_len])[0]
-            if (zlib.crc32(utf8_bytes) & 0xFFFFFFFF) == stored_crc:
-                return utf8_bytes.decode("utf-8")
+        if header_bytes[:4] == _STEGO_MAGIC:
+            payload_len = struct.unpack(">I", header_bytes[4:8])[0]
+            total_bytes = 8 + payload_len + 4
+            total_bits = total_bytes * 8
+            if 0 <= payload_len <= 1_000_000 and total_bits <= flat.size:
+                packet_bits = (flat[:total_bits] & 1).astype(np.uint8)
+                packet_bytes = np.packbits(packet_bits, bitorder=bitorder).tobytes()
+                utf8_bytes = packet_bytes[8 : 8 + payload_len]
+                stored_crc = struct.unpack(">I", packet_bytes[8 + payload_len : 12 + payload_len])[0]
+                if (zlib.crc32(utf8_bytes) & 0xFFFFFFFF) == stored_crc:
+                    return utf8_bytes.decode("utf-8")
 
-    # 2. Legacy / standard null-or-delimiter terminated ASCII LSB fallback
-    max_legacy_bits = min(flat.size, 4096)
-    legacy_bits = (flat[:max_legacy_bits] & 1).astype(np.uint8)
-    legacy_bytes = np.packbits(legacy_bits).tobytes()
+        # 2. Check 4-byte BE or LE length prefix (common in Python/JS LSB encoders)
+        for endian in (">I", "<I"):
+            pref_len = struct.unpack(endian, header_bytes[:4])[0]
+            if 4 <= pref_len <= 512 and (4 + pref_len) * 8 <= flat.size:
+                msg_bits = (flat[32 : (4 + pref_len) * 8] & 1).astype(np.uint8)
+                msg_bytes = np.packbits(msg_bits, bitorder=bitorder).tobytes()
+                if all((32 <= b <= 126) or b in (9, 10, 13) for b in msg_bytes):
+                    text = msg_bytes.decode("ascii", errors="ignore").strip()
+                    if len(text) >= 4 and len(set(text)) > 1 and any(c.isalnum() for c in text):
+                        return text
 
-    # Check known crypto prefixes first (may not have null terminator if truncated)
-    null_idx = legacy_bytes.find(b"\x00")
-    raw_slice = legacy_bytes[:null_idx] if null_idx != -1 else legacy_bytes
-    try:
-        decoded_prefix = raw_slice.decode("ascii").strip()
-        if decoded_prefix.startswith(_LEGACY_PREFIXES):
-            return decoded_prefix
-    except UnicodeDecodeError:
-        pass
+        # 3. Legacy / standard null-or-delimiter terminated ASCII LSB fallback
+        max_legacy_bits = min(flat.size, 4096)
+        legacy_bits = (flat[:max_legacy_bits] & 1).astype(np.uint8)
+        legacy_bytes = np.packbits(legacy_bits, bitorder=bitorder).tobytes()
 
-    # Check explicitly terminated printable ASCII (null-byte or common stego delimiter)
-    end_idx = null_idx
-    for delim in _COMMON_DELIMITERS:
-        d_idx = legacy_bytes.find(delim)
-        if d_idx != -1 and (end_idx == -1 or d_idx < end_idx):
-            end_idx = d_idx
+        null_idx = legacy_bytes.find(b"\x00")
+        raw_slice = legacy_bytes[:null_idx] if null_idx != -1 else legacy_bytes
+        try:
+            decoded_prefix = raw_slice.decode("ascii").strip()
+            if decoded_prefix.startswith(_LEGACY_PREFIXES):
+                return decoded_prefix
+        except UnicodeDecodeError:
+            pass
 
-    if end_idx >= 4:
-        candidate = legacy_bytes[:end_idx]
-        if all((32 <= b <= 126) or b in (9, 10, 13) for b in candidate):
-            text = candidate.decode("ascii", errors="ignore").strip()
-            if len(text) >= 4 and len(set(text)) > 1 and any(c.isalnum() for c in text):
-                return text
+        # 4. Check ASCII "len:payload" format (e.g., "12:fresh bakery")
+        colon_idx = legacy_bytes.find(b":", 0, 8)
+        if colon_idx > 0 and legacy_bytes[:colon_idx].isdigit():
+            l_val = int(legacy_bytes[:colon_idx].decode("ascii"))
+            if 4 <= l_val <= 512 and colon_idx + 1 + l_val <= len(legacy_bytes):
+                candidate = legacy_bytes[colon_idx + 1 : colon_idx + 1 + l_val]
+                if all((32 <= b <= 126) or b in (9, 10, 13) for b in candidate):
+                    text = candidate.decode("ascii", errors="ignore").strip()
+                    if len(text) >= 4 and len(set(text)) > 1 and any(c.isalnum() for c in text):
+                        return text
+
+        # 5. Check explicitly terminated printable ASCII (null-byte or common stego delimiter)
+        end_idx = null_idx
+        for delim in _COMMON_DELIMITERS:
+            d_idx = legacy_bytes.find(delim)
+            if d_idx != -1 and (end_idx == -1 or d_idx < end_idx):
+                end_idx = d_idx
+
+        if end_idx >= 4:
+            candidate = legacy_bytes[:end_idx]
+            if all((32 <= b <= 126) or b in (9, 10, 13) for b in candidate):
+                text = candidate.decode("ascii", errors="ignore").strip()
+                if len(text) >= 4 and len(set(text)) > 1 and any(c.isalnum() for c in text):
+                    return text
 
     return ""
 
@@ -112,29 +145,125 @@ def _candidate_streams(img: np.ndarray):
         yield img.reshape(-1)
 
 
+def _extract_file_metadata_stego(image_path: Path) -> str:
+    """Extracts hidden steganography text from PNG tEXt/iTXt chunks or JPEG COM/EXIF/EOI-trailer."""
+    try:
+        raw = image_path.read_bytes()
+    except Exception:
+        return ""
+
+    # 1. JPEG COM (0xFFFE), EXIF UserComment/ImageDescription, and post-EOI trailer
+    if raw[:3] == b"\xff\xd8\xff":
+        i = 2
+        while i + 4 <= len(raw):
+            if raw[i] != 0xFF:
+                break
+            marker = raw[i + 1]
+            if marker in (0xDA, 0xD9):
+                break
+            if marker == 0x00 or (0xD0 <= marker <= 0xD7):
+                i += 2
+                continue
+            seg_len = struct.unpack(">H", raw[i + 2 : i + 4])[0]
+            if seg_len < 2 or i + 2 + seg_len > len(raw):
+                break
+            if marker == 0xFE and seg_len > 2:
+                seg = raw[i + 4 : i + 2 + seg_len]
+                if seg.startswith(b"DLS1:"):
+                    return seg[5:].decode("utf-8", errors="ignore").strip()
+                txt = seg.replace(b"\x00", b"").decode("utf-8", errors="ignore").strip()
+                if (
+                    len(txt) >= 4
+                    and len(set(txt)) > 1
+                    and any(c.isalnum() for c in txt)
+                    and not txt.lower().startswith(("crea", "lavc", "gd-jpeg", "intel"))
+                ):
+                    return txt
+            i += 2 + seg_len
+
+        # Check PIL EXIF tags (ImageDescription=270, UserComment=37510)
+        try:
+            from PIL import Image, ExifTags
+            with Image.open(image_path) as im:
+                exif = im.getexif()
+                if exif:
+                    for tag_id in (37510, 270, 40092):
+                        val = exif.get(tag_id)
+                        if isinstance(val, bytes):
+                            if val.startswith(b"ASCII\x00\x00\x00"):
+                                val = val[8:]
+                            val = val.replace(b"\x00", b"").decode("utf-8", errors="ignore").strip()
+                        if isinstance(val, str):
+                            val = val.strip()
+                            if val.startswith("DLS1:"):
+                                return val[5:].strip()
+                            if len(val) >= 4 and len(set(val)) > 1 and any(c.isalnum() for c in val):
+                                return val
+        except Exception:
+            pass
+
+        # Check post-EOI (0xFFD9) trailer
+        eoi = raw.rfind(b"\xff\xd9")
+        if eoi != -1 and eoi + 2 < len(raw):
+            trailer = raw[eoi + 2 :]
+            if trailer.startswith(_STEGO_MAGIC) and len(trailer) >= 12:
+                p_len = struct.unpack(">I", trailer[4:8])[0]
+                if 0 < p_len <= len(trailer) - 12:
+                    utf8_bytes = trailer[8 : 8 + p_len]
+                    stored_crc = struct.unpack(">I", trailer[8 + p_len : 12 + p_len])[0]
+                    if (zlib.crc32(utf8_bytes) & 0xFFFFFFFF) == stored_crc:
+                        return utf8_bytes.decode("utf-8", errors="ignore")
+            txt = trailer.replace(b"\x00", b"").decode("utf-8", errors="ignore").strip()
+            if len(txt) >= 4 and len(set(txt)) > 1 and any(c.isalnum() for c in txt):
+                return txt
+
+    # 2. PNG tEXt / iTXt / zTXt metadata chunks
+    if raw[:8] == b"\x89PNG\r\n\x1a\n":
+        try:
+            from PIL import Image
+            ignored = {"dpi", "icc_profile", "gamma", "srgb", "software", "xml:com.adobe.xmp", "aspect", "chromaticity", "creation time"}
+            with Image.open(image_path) as im:
+                for k, v in (im.info or {}).items():
+                    if str(k).lower() in ignored:
+                        continue
+                    if isinstance(v, str):
+                        val = v.strip()
+                        if val.startswith("DLS1:"):
+                            return val[5:].strip()
+                        if len(val) >= 4 and len(set(val)) > 1 and any(c.isalnum() for c in val):
+                            return val
+        except Exception:
+            pass
+
+    return ""
+
+
 def extract_stego_text(image_input: Union[str, Path, np.ndarray]) -> str:
     """
-    Extracts LSB hidden text payload from image pixels.
+    Extracts hidden steganography payload from PNG, BMP, or JPEG images.
     Supports:
-    1. DLS1 format: magic 'DLS1' + 4-byte BE length + UTF-8 bytes + 4-byte CRC32.
-    2. Legacy ASCII fallback for cryptographic signature prefixes ('ED25519_SIG:', 'ZK_HMAC').
-    3. Standard null-terminated or delimiter-terminated ('#####', '====', '<<END>>', '[END]') ASCII LSB.
-    Checks BGR, RGB, BGRA, RGBA, and single-channel streams.
+    1. Pixel LSBs (BGR, RGB, BGRA, RGBA, single-channel; MSB-first & LSB-first):
+       DLS1, 4-byte length prefix, 'len:payload', ED25519_SIG:/ZK_HMAC, and null/delimiter-terminated ASCII.
+    2. JPEG COM comments, EXIF UserComment/ImageDescription, and post-EOI trailers.
+    3. PNG tEXt/iTXt/zTXt chunks.
     Returns decoded text or "" if no valid payload is present.
     """
     try:
         if isinstance(image_input, (str, Path)):
-            img = cv2.imread(str(image_input), cv2.IMREAD_UNCHANGED)
+            p = Path(image_input)
+            img = cv2.imread(str(p), cv2.IMREAD_UNCHANGED)
         else:
+            p = None
             img = image_input
 
-        if img is None or img.size == 0:
-            return ""
+        if img is not None and img.size > 0:
+            for stream in _candidate_streams(img):
+                extracted = _extract_from_flat_stream(stream)
+                if extracted:
+                    return extracted
 
-        for stream in _candidate_streams(img):
-            extracted = _extract_from_flat_stream(stream)
-            if extracted:
-                return extracted
+        if p is not None and p.is_file():
+            return _extract_file_metadata_stego(p)
         return ""
     except Exception:
         return ""
@@ -146,14 +275,11 @@ def embed_stego_text(
     output_path: Optional[Union[str, Path]] = None,
 ) -> np.ndarray:
     """
-    Embeds hidden UTF-8 text payload into image pixel LSBs using DLS1 format:
-    magic 'DLS1' + 4-byte BE length + UTF-8 bytes + 4-byte CRC32.
-    Always saves output as lossless PNG and warns if input is JPEG.
+    Embeds hidden UTF-8 text payload into PNG/BMP pixel LSBs (DLS1 format) or
+    into JPEG COM (0xFFFE) + post-EOI DLS1 trailer when output_path is .jpg/.jpeg.
     """
     if isinstance(image_input, (str, Path)):
         in_path = Path(image_input)
-        if in_path.suffix.lower() in (".jpg", ".jpeg"):
-            print(f"[Steganography Warning] Input '{in_path.name}' is JPEG; LSB data does not survive JPEG compression. Output will be saved as PNG.")
         img = cv2.imread(str(in_path))
     else:
         img = image_input.copy()
@@ -175,11 +301,20 @@ def embed_stego_text(
 
     if output_path:
         p = Path(output_path)
-        if p.suffix.lower() != ".png":
-            print(f"[Steganography Warning] Changing output extension from '{p.suffix}' to '.png' to preserve LSB bits.")
-            p = p.with_suffix(".png")
         p.parent.mkdir(parents=True, exist_ok=True)
-        cv2.imwrite(str(p), stego_img)
+        if p.suffix.lower() in (".jpg", ".jpeg"):
+            # Encode lossless-compatible JPEG with COM (0xFFFE) segment + DLS1 post-EOI trailer
+            ok, enc = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+            if not ok:
+                raise ValueError("Failed to encode JPEG for steganography embedding")
+            jpg_bytes = enc.tobytes()
+            com_payload = b"DLS1:" + utf8_bytes
+            com_seg = b"\xff\xfe" + struct.pack(">H", len(com_payload) + 2) + com_payload
+            # Insert COM right after SOI (0xFFD8) and append DLS1 packet after EOI
+            out_bytes = jpg_bytes[:2] + com_seg + jpg_bytes[2:] + packet
+            p.write_bytes(out_bytes)
+        else:
+            cv2.imwrite(str(p), stego_img)
     return stego_img
 
 
