@@ -142,9 +142,6 @@ class _CameraScanScreenState extends State<CameraScanScreen> {
           ? await widget.testPickImage!(ImageSource.gallery)
           : await _picker.pickImage(
               source: ImageSource.gallery,
-              maxWidth: 1800,
-              maxHeight: 1800,
-              imageQuality: 90,
             );
       if (file == null) return;
 

@@ -117,8 +117,8 @@ class LsbStegoDemoHelper {
     try {
       final codec = await ui.instantiateImageCodec(imageBytes);
       final frame = await codec.getNextFrame();
-      final byteData =
-          await frame.image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      final byteData = await frame.image
+          .toByteData(format: ui.ImageByteFormat.rawStraightRgba);
       frame.image.dispose();
       codec.dispose();
       if (byteData == null) {
@@ -175,21 +175,85 @@ class LsbStegoDemoHelper {
       ];
 
       for (final candidate in candidates) {
-        final decoded = _tryExtractFromBitStream(candidate.bits, candidate.label);
-        if (decoded.found) {
-          return decoded;
+        final decodedMsb = _tryExtractFromBitStream(
+          candidate.bits,
+          candidate.label,
+          lsbFirst: false,
+        );
+        if (decodedMsb.found) {
+          return decodedMsb;
+        }
+        final decodedLsb = _tryExtractFromBitStream(
+          candidate.bits,
+          '${candidate.label} LSB-first',
+          lsbFirst: true,
+        );
+        if (decodedLsb.found) {
+          return decodedLsb;
         }
       }
+
+      final chunkText = _extractPngTextChunk(imageBytes);
+      if (chunkText.isNotEmpty) {
+        return (found: true, text: chunkText, format: 'PNG tEXt Metadata');
+      }
+
       return (found: false, text: '', format: 'None');
     } catch (_) {
       return (found: false, text: '', format: 'Error');
     }
   }
 
+  static String _extractPngTextChunk(Uint8List bytes) {
+    // PNG signature: 89 50 4E 47 0D 0A 1A 0A
+    if (bytes.length < 33 ||
+        bytes[0] != 0x89 ||
+        bytes[1] != 0x50 ||
+        bytes[2] != 0x4E ||
+        bytes[3] != 0x47) {
+      return '';
+    }
+    const ignoredKeys = {
+      'software',
+      'dpi',
+      'xml:com.adobe.xmp',
+      'creation time',
+      'date:create',
+      'date:modify',
+    };
+    int offset = 8;
+    while (offset + 12 <= bytes.length) {
+      final len = (bytes[offset] << 24) |
+          (bytes[offset + 1] << 16) |
+          (bytes[offset + 2] << 8) |
+          bytes[offset + 3];
+      if (len < 0 || offset + 12 + len > bytes.length) break;
+      final type = String.fromCharCodes(bytes.sublist(offset + 4, offset + 8));
+      if (type == 'tEXt') {
+        final data = bytes.sublist(offset + 8, offset + 8 + len);
+        final sep = data.indexOf(0);
+        if (sep > 0 && sep + 1 < data.length) {
+          final key = ascii.decode(data.sublist(0, sep), allowInvalid: true).trim().toLowerCase();
+          final val = utf8.decode(data.sublist(sep + 1), allowMalformed: true).trim();
+          if (!ignoredKeys.contains(key) &&
+              val.length >= 4 &&
+              RegExp(r'[A-Za-z0-9]').hasMatch(val)) {
+            return val;
+          }
+        }
+      } else if (type == 'IEND') {
+        break;
+      }
+      offset += 12 + len;
+    }
+    return '';
+  }
+
   static ({bool found, String text, String format}) _tryExtractFromBitStream(
     Uint8List lsbStream,
-    String channelLabel,
-  ) {
+    String channelLabel, {
+    bool lsbFirst = false,
+  }) {
     if (lsbStream.length < 96) {
       return (found: false, text: '', format: 'None');
     }
@@ -197,8 +261,14 @@ class LsbStegoDemoHelper {
     int readByte(int byteOffset) {
       int val = 0;
       final base = byteOffset * 8;
-      for (int bit = 0; bit < 8; bit++) {
-        val = (val << 1) | lsbStream[base + bit];
+      if (lsbFirst) {
+        for (int bit = 0; bit < 8; bit++) {
+          val |= (lsbStream[base + bit] << bit);
+        }
+      } else {
+        for (int bit = 0; bit < 8; bit++) {
+          val = (val << 1) | lsbStream[base + bit];
+        }
       }
       return val;
     }
