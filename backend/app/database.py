@@ -4,6 +4,7 @@ import os
 import re
 import json
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -12,13 +13,18 @@ ROOT_DIR = Path(os.getenv("DOCULENS_ROOT", str(Path(__file__).resolve().parents[
 DB_PATH = ROOT_DIR / "database" / "images.db"
 
 
-def _connect() -> sqlite3.Connection:
+@contextmanager
+def _connect():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=15.0)
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.execute("PRAGMA busy_timeout = 5000")
-    conn.row_factory = sqlite3.Row
-    return conn
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.row_factory = sqlite3.Row
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def init_db() -> None:
@@ -600,6 +606,44 @@ def search_by_keyword(query: str, user_id: int | None = None) -> list[dict]:
                 ORDER BY created_at DESC
                 """,
                 (pattern, pattern, pattern),
+            ).fetchall()
+    return [_parse_row(row) for row in rows if row is not None]
+
+
+def search_qr_payloads(
+    query: str,
+    user_id: int | None = None,
+    limit: int = 200,
+) -> list[dict]:
+    """Search decoded QR payloads directly, independent of OCR/visual ranking."""
+    terms = [term for term in re.findall(r"[\w@.+:-]+", query.strip().lower()) if term]
+    if not terms:
+        return []
+
+    match_clauses = " AND ".join(
+        "instr(lower(COALESCE(qr_payload, '')), ?) > 0" for _ in terms
+    )
+    with _connect() as conn:
+        if user_id is None:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM images
+                WHERE is_quarantined = 0 AND COALESCE(qr_payload, '') != ''
+                  AND ({match_clauses})
+                ORDER BY created_at DESC LIMIT ?
+                """,
+                (*terms, max(1, min(limit, 500))),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM images
+                WHERE user_id = ? AND is_quarantined = 0
+                  AND COALESCE(qr_payload, '') != ''
+                  AND ({match_clauses})
+                ORDER BY created_at DESC LIMIT ?
+                """,
+                (user_id, *terms, max(1, min(limit, 500))),
             ).fetchall()
     return [_parse_row(row) for row in rows if row is not None]
 

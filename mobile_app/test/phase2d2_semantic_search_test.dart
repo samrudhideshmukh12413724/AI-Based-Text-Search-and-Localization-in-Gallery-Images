@@ -23,6 +23,7 @@ void main() {
       'doculens_auth_jwt': 'valid.test.jwt',
     });
     await ApiService.resetStateForTesting();
+    ApiService.allowCustomUrlForTesting = true;
     await ApiService.init();
   });
 
@@ -31,7 +32,9 @@ void main() {
     await ApiService.resetStateForTesting();
   });
 
-  testWidgets('Phase 2D.2 — SearchTab displays semantic scores, ext, and real metadata in detail view', (tester) async {
+  testWidgets(
+      'Phase 2D.2 — SearchTab displays semantic scores, ext, and real metadata in detail view',
+      (tester) async {
     String? sentQuery;
     ApiService.testHttpClient = MockClient((req) async {
       if (req.url.path == '/search') {
@@ -49,8 +52,10 @@ void main() {
                 'id': 11,
                 'image_name': 'doc05_medical_rx.png',
                 'image_url': '/uploads/doc05_medical_rx.png',
-                'matched_text': 'DR MEHTA CLINIC PRESCRIPTION PARACETAMOL 650MG',
-                'preview_snippet': 'DR MEHTA CLINIC PRESCRIPTION PARACETAMOL 650MG',
+                'matched_text':
+                    'DR MEHTA CLINIC PRESCRIPTION PARACETAMOL 650MG',
+                'preview_snippet':
+                    'DR MEHTA CLINIC PRESCRIPTION PARACETAMOL 650MG',
                 'similarity_score': 0.784,
                 'search_type': 'semantic',
                 'highlight_terms': ['prescription', 'tablet'],
@@ -71,7 +76,8 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: SearchTab()));
     await tester.pumpAndSettle();
 
-    await tester.enterText(find.byType(TextField), 'pill dosage doctor instructions');
+    await tester.enterText(
+        find.byType(TextField), 'pill dosage doctor instructions');
     await tester.pump();
     await tester.tap(find.byIcon(Icons.search_rounded).last);
     await tester.pumpAndSettle();
@@ -94,11 +100,15 @@ void main() {
     expect(detail.date, '2025-07-15');
   });
 
-  testWidgets('Phase 2D.2 — SearchTab distinguishes server HTTP 503 error from network outage', (tester) async {
+  testWidgets(
+      'Phase 2D.2 — SearchTab distinguishes server HTTP 503 error from network outage',
+      (tester) async {
     ApiService.testHttpClient = MockClient((req) async {
       if (req.url.path == '/search') {
         return http.Response(
-          jsonEncode({'detail': 'Semantic search temporarily unavailable: index corrupt'}),
+          jsonEncode({
+            'detail': 'Semantic search temporarily unavailable: index corrupt'
+          }),
           503,
           headers: {'content-type': 'application/json'},
         );
@@ -113,11 +123,14 @@ void main() {
 
     expect(find.byType(ConnectionErrorView), findsNothing);
     expect(find.text('Search Error'), findsOneWidget);
-    expect(find.textContaining('Semantic search temporarily unavailable'), findsOneWidget);
+    expect(find.textContaining('Semantic search temporarily unavailable'),
+        findsOneWidget);
     expect(find.text('Retry'), findsOneWidget);
   });
 
-  testWidgets('Phase 2D.2 — SearchTab redirects to AuthScreen on HTTP 401 and shows empty message cleanly', (tester) async {
+  testWidgets(
+      'Phase 2D.2 — SearchTab redirects to AuthScreen on HTTP 401 and shows empty message cleanly',
+      (tester) async {
     int stage = 0;
     ApiService.testHttpClient = MockClient((req) async {
       if (req.url.path == '/search') {

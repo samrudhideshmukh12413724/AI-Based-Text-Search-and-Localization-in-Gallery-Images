@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 import 'auth_screen.dart';
+import 'steganography_lab_screen.dart';
 
 class SettingsTab extends StatefulWidget {
   const SettingsTab({super.key});
@@ -185,7 +186,7 @@ class _SettingsTabState extends State<SettingsTab> {
                   TextField(
                     controller: _ipController,
                     decoration: const InputDecoration(
-                      hintText: 'http://98.94.207.213:8000 or local IP',
+                      hintText: 'http://98.94.207.213:8000 or https://...trycloudflare.com',
                       prefixIcon: Icon(Icons.dns_rounded, size: 20, color: AppTheme.primary),
                       contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                     ),
@@ -233,24 +234,32 @@ class _SettingsTabState extends State<SettingsTab> {
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: AppTheme.border),
               ),
-              child: const Column(
+              child: Column(
                 children: [
-                  ListTile(
+                  const ListTile(
                     leading: Icon(Icons.auto_awesome, color: AppTheme.primary),
                     title: Text('OCR Engine', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
                     subtitle: Text('EasyOCR (en/hi/mr) + OpenCV Adaptive Dewarp', style: TextStyle(fontSize: 11.5)),
                   ),
-                  Divider(height: 1, color: AppTheme.border),
-                  ListTile(
+                  const Divider(height: 1, color: AppTheme.border),
+                  const ListTile(
                     leading: Icon(Icons.qr_code_scanner, color: AppTheme.primary),
                     title: Text('Visual Object & QR Detector', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
                     subtitle: Text('OpenCV QR + CLIP ViT-B/32 Visual Engine', style: TextStyle(fontSize: 11.5)),
                   ),
-                  Divider(height: 1, color: AppTheme.border),
+                  const Divider(height: 1, color: AppTheme.border),
                   ListTile(
-                    leading: Icon(Icons.verified_user_outlined, color: AppTheme.primary),
-                    title: Text('Steganographic Security Verification', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
-                    subtitle: Text('PNG LSB + Ed25519 Backend Verification', style: TextStyle(fontSize: 11.5)),
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const SteganographyLabScreen(),
+                        ),
+                      );
+                    },
+                    leading: const Icon(Icons.verified_user_outlined, color: AppTheme.primary),
+                    title: const Text('Steganography Lab (Classroom Demo)', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+                    subtitle: const Text('Hide & reveal sample LSB messages vs. visible OCR', style: TextStyle(fontSize: 11.5)),
+                    trailing: const Icon(Icons.chevron_right_rounded, color: AppTheme.primary),
                   ),
                 ],
               ),

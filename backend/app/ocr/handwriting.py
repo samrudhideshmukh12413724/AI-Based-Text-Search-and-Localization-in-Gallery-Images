@@ -12,8 +12,12 @@ Provides:
 
 from pathlib import Path
 from typing import List, Dict, Any, Optional
+import os
 import cv2
 import numpy as np
+
+os.environ.setdefault("USE_TF", "0")
+os.environ.setdefault("TRANSFORMERS_NO_TF", "1")
 
 
 def enhance_handwritten_ink(img: np.ndarray) -> np.ndarray:
@@ -90,8 +94,9 @@ _trocr_instance = None
 class TrOCRRecognizer:
     """Lazy-loaded Microsoft TrOCR handwriting transcription model."""
 
-    def __init__(self, model_name: str = "microsoft/trocr-small-handwritten"):
+    def __init__(self, model_name: str = "microsoft/trocr-base-handwritten"):
         self.model_name = model_name
+        self.fallback_model_name = "microsoft/trocr-small-handwritten"
         self.processor = None
         self.model = None
         self._load_attempted = False
@@ -105,15 +110,21 @@ class TrOCRRecognizer:
             from transformers import TrOCRProcessor, VisionEncoderDecoderModel
             import torch
 
-            print(f"[TrOCR] Loading handwriting model '{self.model_name}' on CPU...")
-            self.processor = TrOCRProcessor.from_pretrained(self.model_name)
-            self.model = VisionEncoderDecoderModel.from_pretrained(self.model_name)
-            self.model.eval()
-            self._available = True
-            print("[TrOCR] Successfully loaded handwriting model.")
+            for candidate_model in (self.model_name, self.fallback_model_name):
+                try:
+                    print(f"[TrOCR] Loading handwriting model '{candidate_model}' on CPU...")
+                    self.processor = TrOCRProcessor.from_pretrained(candidate_model)
+                    self.model = VisionEncoderDecoderModel.from_pretrained(candidate_model)
+                    self.model.eval()
+                    self.model_name = candidate_model
+                    self._available = True
+                    print(f"[TrOCR] Successfully loaded handwriting model '{candidate_model}'.")
+                    return True
+                except Exception as load_err:
+                    print(f"[TrOCR] Failed to load '{candidate_model}': {load_err}")
         except Exception as e:
-            print(f"[TrOCR] Model not loaded (using EasyOCR handwriting pipeline): {e}")
-            self._available = False
+            print(f"[TrOCR] Failed to import TrOCR dependencies (falling back to EasyOCR): {e}")
+        self._available = False
         return self._available
 
     def recognize_crop(self, crop_bgr: np.ndarray) -> Optional[str]:

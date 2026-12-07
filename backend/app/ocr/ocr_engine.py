@@ -8,6 +8,7 @@ word-level bounding boxes and diagnostic metadata.
 
 from pathlib import Path
 from typing import Union, List, Dict, Any, Optional
+import os
 import cv2
 import easyocr
 import numpy as np
@@ -31,13 +32,37 @@ def get_ocr_reader(languages: Optional[List[str]] = None) -> easyocr.Reader:
     global _readers
     target_langs = tuple(sorted(languages)) if languages else ("en", "hi", "mr")
     if target_langs not in _readers:
+        download_enabled = os.getenv("DOCULENS_OFFLINE_DEMO") != "1"
         try:
-            _readers[target_langs] = easyocr.Reader(list(target_langs), gpu=False, verbose=False)
-        except Exception:
+            _readers[target_langs] = easyocr.Reader(
+                list(target_langs),
+                gpu=False,
+                verbose=False,
+                download_enabled=download_enabled,
+            )
+        except Exception as exc:
+            print(
+                f"[OCR Engine] Reader initialization for {','.join(target_langs)} "
+                f"failed ({type(exc).__name__}); falling back to English/Marathi."
+            )
             try:
-                _readers[target_langs] = easyocr.Reader(["en", "mr"], gpu=False, verbose=False)
-            except Exception:
-                _readers[target_langs] = easyocr.Reader(["en"], gpu=False, verbose=False)
+                _readers[target_langs] = easyocr.Reader(
+                    ["en", "mr"],
+                    gpu=False,
+                    verbose=False,
+                    download_enabled=download_enabled,
+                )
+            except Exception as fallback_exc:
+                print(
+                    f"[OCR Engine] English/Marathi reader initialization failed "
+                    f"({type(fallback_exc).__name__}); falling back to English only."
+                )
+                _readers[target_langs] = easyocr.Reader(
+                    ["en"],
+                    gpu=False,
+                    verbose=False,
+                    download_enabled=download_enabled,
+                )
     return _readers[target_langs]
 
 
@@ -458,6 +483,99 @@ def extract_text_adaptive(
 
     # Sort merged boxes by reading order: top-to-bottom, left-to-right
     merged_boxes.sort(key=lambda b: (b["bbox"]["y"] // 40, b["bbox"]["x"]))
+
+    # 5. Optional TrOCR Handwriting Line Refinement (additive, guarded by ENABLE_TROCR)
+    enable_trocr = os.getenv("ENABLE_TROCR", "true").strip().lower() not in ("0", "false", "no", "off")
+    if enable_trocr and merged_boxes:
+        try:
+            avg_conf = float(np.mean([float(b.get("confidence", 0.0)) for b in merged_boxes]))
+            valid_hw_words = [
+                b for b in merged_boxes
+                if len(b.get("text", "").strip()) >= 2 and any(c.isalnum() for c in b.get("text", ""))
+            ]
+            short_or_garbled = sum(
+                1 for b in merged_boxes
+                if sum(1 for c in b.get("text", "") if c.isalnum()) <= 2
+                or float(b.get("confidence", 0.0)) < 0.45
+            )
+            is_handwritten = (
+                avg_conf < 0.5
+                or len(valid_hw_words) < 8
+                or short_or_garbled > (len(merged_boxes) * 0.5)
+            )
+            if is_handwritten:
+                from app.ocr.handwriting import get_trocr_recognizer
+
+                recognizer = get_trocr_recognizer()
+                if recognizer.ensure_loaded():
+                    # Group word boxes into horizontal lines by vertical center
+                    ordered = sorted(
+                        [b for b in merged_boxes if (b.get("bbox") or {}).get("width", 0) > 0 and (b.get("bbox") or {}).get("height", 0) > 0],
+                        key=lambda b: (b["bbox"]["y"] + b["bbox"]["height"] / 2.0, b["bbox"]["x"]),
+                    )
+                    lines: list[list[dict]] = []
+                    for box in ordered:
+                        bx = box["bbox"]
+                        cy = bx["y"] + bx["height"] / 2.0
+                        placed = False
+                        for line in lines:
+                            ref_bx = line[0]["bbox"]
+                            ref_cy = ref_bx["y"] + ref_bx["height"] / 2.0
+                            tol = max(18.0, 0.6 * ref_bx["height"])
+                            if abs(cy - ref_cy) <= tol:
+                                line.append(box)
+                                placed = True
+                                break
+                        if not placed:
+                            lines.append([box])
+
+                    refined_boxes: list[dict] = []
+                    trocr_improved = False
+                    pad = 8
+                    for line_idx, line in enumerate(lines):
+                        line_sorted = sorted(line, key=lambda b: b["bbox"]["x"])
+                        if line_idx >= 25:
+                            refined_boxes.extend(line_sorted)
+                            continue
+
+                        x1 = max(0, min(b["bbox"]["x"] for b in line_sorted) - pad)
+                        y1 = max(0, min(b["bbox"]["y"] for b in line_sorted) - pad)
+                        x2 = min(W_orig, max(b["bbox"]["x"] + b["bbox"]["width"] for b in line_sorted) + pad)
+                        y2 = min(H_orig, max(b["bbox"]["y"] + b["bbox"]["height"] for b in line_sorted) + pad)
+
+                        crop = img[y1:y2, x1:x2] if (x2 > x1 and y2 > y1) else None
+                        trocr_text = recognizer.recognize_crop(crop) if crop is not None else None
+                        easy_line_text = " ".join(b.get("text", "") for b in line_sorted).strip()
+
+                        trocr_alnum = sum(1 for c in (trocr_text or "") if c.isalnum())
+                        easy_alnum = sum(1 for c in easy_line_text if c.isalnum())
+
+                        if trocr_text and trocr_alnum > easy_alnum:
+                            ux1 = min(b["bbox"]["x"] for b in line_sorted)
+                            uy1 = min(b["bbox"]["y"] for b in line_sorted)
+                            ux2 = max(b["bbox"]["x"] + b["bbox"]["width"] for b in line_sorted)
+                            uy2 = max(b["bbox"]["y"] + b["bbox"]["height"] for b in line_sorted)
+                            refined_boxes.append({
+                                "text": trocr_text,
+                                "confidence": round(max(float(line_sorted[0].get("confidence", 0.5)), 0.75), 3),
+                                "bbox": {
+                                    "x": int(ux1),
+                                    "y": int(uy1),
+                                    "width": int(max(1, ux2 - ux1)),
+                                    "height": int(max(1, uy2 - uy1)),
+                                },
+                                "orientation": line_sorted[0].get("orientation", "0"),
+                            })
+                            trocr_improved = True
+                        else:
+                            refined_boxes.extend(line_sorted)
+
+                    if refined_boxes:
+                        merged_boxes = refined_boxes
+                        if trocr_improved:
+                            preprocessing_applied.append("trocr_handwriting_refinement")
+        except Exception as trocr_err:
+            print(f"[OCR Engine] TrOCR refinement skipped: {trocr_err}")
 
     # Construct clean multiline text
     text_lines = [b["text"] for b in merged_boxes]

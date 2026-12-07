@@ -30,6 +30,33 @@ UPI_PROVIDER_MAP = {
 }
 
 
+_SOCIAL_DOMAIN_MAP = {
+    "instagram.com": "Instagram",
+    "facebook.com": "Facebook",
+    "fb.com": "Facebook",
+    "linkedin.com": "LinkedIn",
+    "twitter.com": "Twitter X",
+    "x.com": "Twitter X",
+    "youtube.com": "YouTube",
+    "youtu.be": "YouTube",
+    "wa.me": "WhatsApp",
+    "whatsapp.com": "WhatsApp",
+    "github.com": "GitHub",
+}
+
+_SOCIAL_GENERIC_SEGMENTS = {
+    "in", "p", "reel", "reels", "stories", "explore", "user", "users",
+    "channel", "c", "profile", "profile.php", "pages", "groups", "company",
+    "pub", "watch", "share", "intent", "status",
+}
+
+
+def _extract_handle_tokens(raw_handle: str) -> List[str]:
+    """Extracts readable alphabetic name tokens from a VPA local-part or social handle."""
+    tokens = re.findall(r"[a-zA-Z]{3,}", raw_handle)
+    return [t for t in tokens if t.lower() not in _SOCIAL_GENERIC_SEGMENTS]
+
+
 def _identify_provider_from_vpa_or_url(vpa: str, raw_url: str) -> Optional[str]:
     """Identifies payment application or provider from UPI VPA suffix or URL scheme."""
     vpa_lower = vpa.lower().strip()
@@ -228,16 +255,25 @@ def enrich_qr_payload(payload: str, fetch_web: bool = True) -> Dict[str, Any]:
                 else:
                     payees.append(pn)
                     merchants.append(pn)  # Also indexable under merchant/payee
+            elif pa and "@" in pa:
+                local_part = pa.split("@", 1)[0]
+                handle_tokens = _extract_handle_tokens(local_part)
+                if handle_tokens:
+                    inferred_name = " ".join(handle_tokens[:3])
+                    payees.append(inferred_name)
 
             upi_info = []
             if pn:
                 upi_info.append(f"Merchant/Payee: {pn}")
+            elif payees:
+                upi_info.append(f"Payee Handle: {payees[0]}")
             if pa:
                 upi_info.append(f"UPI VPA: {pa}")
             if providers:
                 upi_info.append(f"Provider: {', '.join(set(providers))}")
             if tn:
                 upi_info.append(f"Payment Note: {tn}")
+            upi_info.append("Payment Scanner | Pay Money")
 
             if upi_info:
                 details.append(f"[UPI Payment Info: {' | '.join(upi_info)}]")
@@ -278,6 +314,7 @@ def enrich_qr_payload(payload: str, fetch_web: bool = True) -> Dict[str, Any]:
                 bqr_info.append(f"Provider: {', '.join(set(providers))}")
 
             if bqr_info:
+                bqr_info.append("Payment Scanner | Pay Money")
                 details.append(f"[BharatQR / EMVCo Info: {' | '.join(bqr_info)}]")
         except Exception:
             pass
@@ -302,8 +339,30 @@ def enrich_qr_payload(payload: str, fetch_web: bool = True) -> Dict[str, Any]:
     if target_url.lower().startswith(("http://", "https://")):
         try:
             parsed_u = urllib.parse.urlparse(target_url)
-            domain = parsed_u.netloc.replace("www.", "").strip()
+            domain = parsed_u.netloc.lower().replace("www.", "").strip()
+            path_segments = [seg for seg in parsed_u.path.split("/") if seg.strip()]
             path_kw = [tok for tok in re.split(r"[/_\-\.\?&=]+", parsed_u.path) if len(tok) >= 3 and not tok.isdigit()]
+
+            social_platform = next(
+                (label for dom, label in _SOCIAL_DOMAIN_MAP.items() if domain == dom or domain.endswith(f".{dom}")),
+                None,
+            )
+            if social_platform:
+                handle_seg = next(
+                    (seg for seg in path_segments if seg.lower() not in _SOCIAL_GENERIC_SEGMENTS),
+                    "",
+                )
+                handle_tokens = _extract_handle_tokens(handle_seg)
+                social_parts = [f"Social Profile: {social_platform}"]
+                if handle_seg:
+                    social_parts.append(f"Handle: {handle_seg}")
+                if handle_tokens:
+                    readable = " ".join(handle_tokens[:3])
+                    social_parts.append(f"Name: {readable}")
+                    if readable not in payees:
+                        payees.append(readable)
+                details.append(f"[{' | '.join(social_parts)}]")
+
             web_summary = []
             if domain:
                 web_summary.append(f"Domain: {domain}")

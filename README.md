@@ -111,6 +111,34 @@ All protected data endpoints (`/upload`, `/images*`, `/uploads/{filename}`, `/se
 
 ## Local Setup & Testing
 
+### Isolated Android Wi-Fi Demo (Windows)
+
+This mode runs a separate backend on port `8001` with data under
+`%LOCALAPPDATA%\DocuLensDemo\data`. It skips `backend/.env`, uses per-run demo
+secrets, and disables model downloads and external AI API credentials. The
+normal app build and EC2 URL remain unchanged.
+
+1. Start the demo backend from the project root:
+
+   ```powershell
+   python backend\run_demo.py
+   ```
+
+   Stop it with `Ctrl+C`. Demo data is preserved under the isolated data root.
+2. From `mobile_app`, build the side-by-side demo APK:
+
+   ```powershell
+   flutter build apk --debug `
+     --dart-define=DOCULENS_DEMO_BUILD=true `
+     --dart-define=DOCULENS_DEMO_API_URL=http://192.168.1.5:8001
+   ```
+3. Install `build\app\outputs\flutter-apk\app-debug.apk` after connecting the
+   phone over wireless ADB. The demo app uses a separate `.demo` package ID.
+
+The backend listens only on the current Wi-Fi address `192.168.1.5`; no
+Windows Firewall rule is created automatically. If phone connectivity is
+blocked, stop and request approval before changing firewall settings.
+
 ### Backend
 ```bash
 cd AI_Image_Search/backend

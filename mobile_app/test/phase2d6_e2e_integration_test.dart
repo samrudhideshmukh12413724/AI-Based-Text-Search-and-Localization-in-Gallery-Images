@@ -26,6 +26,7 @@ void main() {
       'doculens_auth_jwt': 'valid.phase2d6.jwt',
     });
     await ApiService.resetStateForTesting();
+    ApiService.allowCustomUrlForTesting = true;
     await ApiService.init();
   });
 
@@ -34,14 +35,18 @@ void main() {
     await ApiService.resetStateForTesting();
   });
 
-  testWidgets('Phase 2D.6 — Complete MainShell E2E flow across Home, Search, Detail, Vault, and Settings', (tester) async {
+  testWidgets(
+      'Phase 2D.6 — Complete MainShell E2E flow across Home, Search, Detail, Vault, and Settings',
+      (tester) async {
     int searchRequests = 0;
     ApiService.testHttpClient = MockClient((req) async {
       if (req.url.path == '/health') {
         return http.Response(jsonEncode({'status': 'ok'}), 200);
       }
       if (req.url.path == '/auth/me') {
-        return http.Response(jsonEncode({'id': 1, 'username': 'e2e_alice', 'is_admin': false}), 200);
+        return http.Response(
+            jsonEncode({'id': 1, 'username': 'e2e_alice', 'is_admin': false}),
+            200);
       }
       if (req.url.path == '/images') {
         return http.Response(
@@ -50,21 +55,30 @@ void main() {
               'id': 101,
               'image_name': 'loc_invoice_verify.png',
               'image_url': '/uploads/loc_invoice_verify.png',
-              'extracted_text': 'VERIFIED TAX INVOICE 9021 EXAMINATION DATE 24 NOV 2026',
+              'extracted_text':
+                  'VERIFIED TAX INVOICE 9021 EXAMINATION DATE 24 NOV 2026',
               'category': 'Financial',
               'file_size_bytes': 14200,
               'image_width': 800,
               'image_height': 500,
               'file_format': 'PNG',
               'primary_date': '2026-11-24',
-              'entities': {'amounts': ['9021'], 'dates': ['24 NOV 2026']},
+              'entities': {
+                'amounts': ['9021'],
+                'dates': ['24 NOV 2026']
+              },
               'ocr_visual_boxes': [
                 {
                   'label': 'OCR Text: EXAMINATION',
                   'type': 'text_highlight',
                   'text': 'EXAMINATION',
                   'bbox': {'x': 60, 'y': 180, 'width': 150, 'height': 24},
-                  'normalized_bbox': {'x': 0.075, 'y': 0.36, 'width': 0.1875, 'height': 0.048},
+                  'normalized_bbox': {
+                    'x': 0.075,
+                    'y': 0.36,
+                    'width': 0.1875,
+                    'height': 0.048
+                  },
                 }
               ],
             }
@@ -86,7 +100,8 @@ void main() {
                 'id': 101,
                 'image_name': 'loc_invoice_verify.png',
                 'image_url': '/uploads/loc_invoice_verify.png',
-                'matched_text': 'VERIFIED TAX INVOICE 9021 EXAMINATION DATE 24 NOV 2026',
+                'matched_text':
+                    'VERIFIED TAX INVOICE 9021 EXAMINATION DATE 24 NOV 2026',
                 'preview_snippet': 'EXAMINATION DATE 24 NOV 2026',
                 'similarity_score': 0.94,
                 'search_type': 'multimodal',
@@ -95,14 +110,21 @@ void main() {
                 'primary_date': '2026-11-24',
                 'image_width': 800,
                 'image_height': 500,
-                'entities': {'dates': ['24 NOV 2026']},
+                'entities': {
+                  'dates': ['24 NOV 2026']
+                },
                 'visual_objects': [
                   {
                     'label': 'Text Match: EXAMINATION DATE',
                     'type': 'text_highlight',
                     'text': 'EXAMINATION DATE',
                     'bbox': {'x': 60, 'y': 180, 'width': 240, 'height': 24},
-                    'normalized_bbox': {'x': 0.075, 'y': 0.36, 'width': 0.3, 'height': 0.048},
+                    'normalized_bbox': {
+                      'x': 0.075,
+                      'y': 0.36,
+                      'width': 0.3,
+                      'height': 0.048
+                    },
                   }
                 ],
               }
@@ -144,16 +166,20 @@ void main() {
     // Navigate to Settings tab and verify accurate runtime labels
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
-    expect(find.text('EasyOCR (en/hi/mr) + OpenCV Adaptive Dewarp'), findsOneWidget);
+    expect(find.text('EasyOCR (en/hi/mr) + OpenCV Adaptive Dewarp'),
+        findsOneWidget);
   });
 
-  testWidgets('Phase 2D.6 — Error handling: timeout on SearchTab, network failure and 401 on VaultTab, missing image fallback on Detail', (tester) async {
+  testWidgets(
+      'Phase 2D.6 — Error handling: timeout on SearchTab, network failure and 401 on VaultTab, missing image fallback on Detail',
+      (tester) async {
     // 1. TimeoutException on SearchTab
     ApiService.testHttpClient = MockClient((req) async {
       throw TimeoutException('Request timed out');
     });
 
-    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: SearchTab())));
+    await tester
+        .pumpWidget(const MaterialApp(home: Scaffold(body: SearchTab())));
     await tester.enterText(find.byType(TextField).first, 'timeout test');
     await tester.testTextInput.receiveAction(TextInputAction.search);
     await tester.pumpAndSettle();
@@ -163,13 +189,15 @@ void main() {
     ApiService.testHttpClient = MockClient((req) async {
       throw const SocketException('Connection refused');
     });
-    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: VaultTab())));
+    await tester
+        .pumpWidget(const MaterialApp(home: Scaffold(body: VaultTab())));
     await tester.pumpAndSettle();
     expect(find.byType(ConnectionErrorView), findsOneWidget);
 
     // 3. 401 Unauthorized on VaultTab -> redirects to AuthScreen
     ApiService.testHttpClient = MockClient((req) async {
-      return http.Response(jsonEncode({'detail': 'Invalid or expired token'}), 401);
+      return http.Response(
+          jsonEncode({'detail': 'Invalid or expired token'}), 401);
     });
     await tester.pumpWidget(const MaterialApp(home: VaultTab()));
     await tester.pumpAndSettle();

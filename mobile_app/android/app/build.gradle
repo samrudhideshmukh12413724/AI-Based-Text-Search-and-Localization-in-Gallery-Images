@@ -13,6 +13,11 @@ def hasReleaseKeystore = keystorePropertiesFile.exists()
 if (hasReleaseKeystore) {
     keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
 }
+def demoDefine = java.util.Base64.getEncoder().encodeToString(
+    "DOCULENS_DEMO_BUILD=true".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+)
+def dartDefines = (project.findProperty("dart-defines") ?: "").toString().split(",")
+def doculensDemoBuild = dartDefines.contains(demoDefine)
 
 android {
     namespace = "com.example.ai_image_search"
@@ -37,6 +42,9 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        manifestPlaceholders += [
+            appLabel: doculensDemoBuild ? "DocuLens AI Demo" : "DocuLens AI"
+        ]
     }
 
     signingConfigs {
@@ -51,7 +59,15 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (doculensDemoBuild) {
+                applicationIdSuffix = ".demo"
+            }
+        }
         release {
+            if (doculensDemoBuild) {
+                applicationIdSuffix = ".demo"
+            }
             if (hasReleaseKeystore) {
                 signingConfig = signingConfigs.release
             }

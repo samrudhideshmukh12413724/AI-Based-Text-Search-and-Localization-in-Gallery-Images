@@ -156,6 +156,45 @@ def test_unit_vcard_contact_parser():
     assert "TechNova Solutions" in enriched["merchants"]
 
 
+def test_qr_endpoint_searches_arbitrary_payload_and_is_tenant_scoped(client: TestClient):
+    """QR-only search must find URL payloads without generic visual ranking."""
+    payload = f"https://example.com/document/{uuid.uuid4().hex}"
+    guest_headers = {"X-Guest-Session-ID": f"qr_direct_{uuid.uuid4().hex[:12]}"}
+    upload_resp = client.post(
+        "/upload",
+        headers=guest_headers,
+        files={
+            "file": (
+                f"qr_direct_{uuid.uuid4().hex[:8]}.png",
+                _create_qr_image(payload),
+                "image/png",
+            )
+        },
+    )
+    assert upload_resp.status_code == 200, upload_resp.text
+    image_id = upload_resp.json()["id"]
+
+    response = client.post(
+        "/search/qr",
+        headers=guest_headers,
+        json={"query": payload.rsplit("/", 1)[-1]},
+    )
+    assert response.status_code == 200, response.text
+    results = response.json()["results"]
+    assert any(
+        item["id"] == image_id and payload in item["qr_payload"] for item in results
+    )
+
+    other_guest = {"X-Guest-Session-ID": f"qr_other_{uuid.uuid4().hex[:12]}"}
+    isolated = client.post(
+        "/search/qr",
+        headers=other_guest,
+        json={"query": payload.rsplit("/", 1)[-1]},
+    )
+    assert isolated.status_code == 200
+    assert isolated.json()["results"] == []
+
+
 # =========================================================================
 # Integration & End-to-End API Search Tests
 # =========================================================================
@@ -447,3 +486,48 @@ def test_e2e_corrupted_or_non_qr_image_handled_gracefully(client: TestClient):
     assert upload_resp.status_code == 200
     data = upload_resp.json()
     assert data.get("qr_payload") == "" or data.get("qr_payload") is None
+
+
+def test_nameless_upi_qr_and_social_profile_qr_search(client: TestClient):
+    """
+    Scenario:
+    1. A UPI payment QR with no 'pn' name (e.g., upi://pay?pa=aarya123@okicici)
+       should still be searchable by 'aarya' and 'pay money aarya'.
+    2. An Instagram / LinkedIn / Facebook profile QR should be searchable by
+       the platform name and profile handle (e.g., 'instagram aarya').
+    """
+    guest_headers = {"X-Guest-Session-ID": f"qr_aarya_{uuid.uuid4().hex[:8]}"}
+
+    upi_img = _create_qr_image("upi://pay?pa=aarya123@okicici&cu=INR")
+    up1 = client.post(
+        "/upload",
+        headers=guest_headers,
+        files={"file": (f"test_qr_aarya_upi_{uuid.uuid4().hex[:6]}.png", upi_img, "image/png")},
+    )
+    assert up1.status_code == 200, up1.text
+    upi_doc_id = up1.json()["id"]
+
+    ig_img = _create_qr_image("https://www.instagram.com/aarya_sharma/")
+    up2 = client.post(
+        "/upload",
+        headers=guest_headers,
+        files={"file": (f"test_qr_aarya_ig_{uuid.uuid4().hex[:6]}.png", ig_img, "image/png")},
+    )
+    assert up2.status_code == 200, up2.text
+    ig_doc_id = up2.json()["id"]
+
+    # Search "aarya" -> should return both the UPI scanner and Instagram QR
+    res_name = client.post("/search", headers=guest_headers, json={"query": "aarya"})
+    assert res_name.status_code == 200
+    assert _find_doc(res_name.json()["results"], upi_doc_id) is not None
+    assert _find_doc(res_name.json()["results"], ig_doc_id) is not None
+
+    # Search "pay money aarya" -> should return the UPI scanner via /search/qr
+    res_pay = client.post("/search/qr", headers=guest_headers, json={"query": "pay money aarya"})
+    assert res_pay.status_code == 200
+    assert _find_doc(res_pay.json()["results"], upi_doc_id) is not None
+
+    # Search "instagram aarya" -> should return the Instagram QR via /search/qr
+    res_ig = client.post("/search/qr", headers=guest_headers, json={"query": "instagram aarya"})
+    assert res_ig.status_code == 200
+    assert _find_doc(res_ig.json()["results"], ig_doc_id) is not None

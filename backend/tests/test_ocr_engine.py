@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 from pathlib import Path
 from app.ocr.ocr_engine import _unrotate_poly, _box_iou, extract_text_adaptive
+from app.ocr import ocr_engine
 
 
 def test_unrotate_poly_0_deg():
@@ -62,6 +63,53 @@ def test_box_iou_partial_overlap():
     b2 = {"x": 50, "y": 0, "width": 100, "height": 100}
     # Intersection: 50 * 100 = 5000; Union: 10000 + 10000 - 5000 = 15000 -> IoU = 0.333
     assert _box_iou(b1, b2) == pytest.approx(0.333, 0.01)
+
+
+def test_get_ocr_reader_reports_multilingual_fallback(monkeypatch, capsys):
+    previous_readers = ocr_engine._readers.copy()
+    ocr_engine._readers.clear()
+    calls = []
+
+    class FakeReader:
+        pass
+
+    def fake_reader(languages, **kwargs):
+        calls.append(languages)
+        if languages == ["en", "hi", "mr"]:
+            raise OSError("model unavailable")
+        return FakeReader()
+
+    monkeypatch.setattr(ocr_engine.easyocr, "Reader", fake_reader)
+    try:
+        reader = ocr_engine.get_ocr_reader(["en", "hi", "mr"])
+        assert isinstance(reader, FakeReader)
+        assert calls == [["en", "hi", "mr"], ["en", "mr"]]
+        assert "falling back to English/Marathi" in capsys.readouterr().out
+    finally:
+        ocr_engine._readers.clear()
+        ocr_engine._readers.update(previous_readers)
+
+
+def test_get_ocr_reader_disables_model_downloads_in_demo(monkeypatch):
+    previous_readers = ocr_engine._readers.copy()
+    ocr_engine._readers.clear()
+    monkeypatch.setenv("DOCULENS_OFFLINE_DEMO", "1")
+    calls = []
+
+    class FakeReader:
+        pass
+
+    def fake_reader(languages, **kwargs):
+        calls.append((languages, kwargs["download_enabled"]))
+        return FakeReader()
+
+    monkeypatch.setattr(ocr_engine.easyocr, "Reader", fake_reader)
+    try:
+        ocr_engine.get_ocr_reader(["en"])
+        assert calls == [(["en"], False)]
+    finally:
+        ocr_engine._readers.clear()
+        ocr_engine._readers.update(previous_readers)
 
 
 def test_extract_text_adaptive_synthetic():

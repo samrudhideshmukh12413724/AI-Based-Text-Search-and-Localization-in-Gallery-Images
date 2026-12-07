@@ -8,6 +8,8 @@ import 'camera_scan_screen.dart';
 import 'document_detail_screen.dart';
 import 'gallery_import_screen.dart';
 import 'sync_folder_screen.dart';
+import 'steganography_lab_screen.dart';
+import 'ai_tools_screen.dart';
 
 class DashboardTab extends StatefulWidget {
   final Function(String query) onSearchRequested;
@@ -63,7 +65,8 @@ class _DashboardTabState extends State<DashboardTab> {
     } on AuthExpiredException catch (e) {
       if (mounted) {
         Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute(builder: (_) => AuthScreen(initialNotice: e.message)),
+          MaterialPageRoute(
+              builder: (_) => AuthScreen(initialNotice: e.message)),
           (route) => false,
         );
       }
@@ -103,7 +106,8 @@ class _DashboardTabState extends State<DashboardTab> {
                   const CircleAvatar(
                     radius: 24,
                     backgroundColor: AppTheme.primaryContainer,
-                    child: Icon(Icons.person, color: AppTheme.primary, size: 28),
+                    child:
+                        Icon(Icons.person, color: AppTheme.primary, size: 28),
                   ),
                   const SizedBox(width: 14),
                   Column(
@@ -111,11 +115,17 @@ class _DashboardTabState extends State<DashboardTab> {
                     children: [
                       Text(
                         ApiService.currentUsername,
-                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppTheme.textPrimary),
+                        style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: AppTheme.textPrimary),
                       ),
                       Text(
-                        ApiService.isLoggedIn ? ApiService.vaultDisplayLabel : 'Guest Mode (Isolated Vault)',
-                        style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                        ApiService.isLoggedIn
+                            ? ApiService.vaultDisplayLabel
+                            : 'Guest Mode (Isolated Vault)',
+                        style: const TextStyle(
+                            fontSize: 12, color: AppTheme.textSecondary),
                       ),
                     ],
                   ),
@@ -124,16 +134,19 @@ class _DashboardTabState extends State<DashboardTab> {
               const SizedBox(height: 20),
               const Divider(color: AppTheme.border),
               ListTile(
-                leading: const Icon(Icons.dns_outlined, color: AppTheme.primary),
+                leading:
+                    const Icon(Icons.dns_outlined, color: AppTheme.primary),
                 title: const Text('Backend Server IP'),
-                subtitle: Text(ApiService.baseUrl, style: const TextStyle(fontSize: 11)),
+                subtitle: Text(ApiService.baseUrl,
+                    style: const TextStyle(fontSize: 11)),
                 onTap: () {
                   Navigator.pop(ctx);
                   _showServerConfigDialog();
                 },
               ),
               ListTile(
-                leading: const Icon(Icons.refresh_rounded, color: AppTheme.primary),
+                leading:
+                    const Icon(Icons.refresh_rounded, color: AppTheme.primary),
                 title: const Text('Refresh Document Index'),
                 onTap: () {
                   Navigator.pop(ctx);
@@ -141,10 +154,12 @@ class _DashboardTabState extends State<DashboardTab> {
                 },
               ),
               ListTile(
-                leading: const Icon(Icons.logout_rounded, color: AppTheme.error),
+                leading:
+                    const Icon(Icons.logout_rounded, color: AppTheme.error),
                 title: Text(
                   ApiService.isLoggedIn ? 'Sign Out' : 'Switch to Sign In',
-                  style: const TextStyle(color: AppTheme.error, fontWeight: FontWeight.bold),
+                  style: const TextStyle(
+                      color: AppTheme.error, fontWeight: FontWeight.bold),
                 ),
                 onTap: () async {
                   await _api.logout();
@@ -163,11 +178,13 @@ class _DashboardTabState extends State<DashboardTab> {
   }
 
   void _showServerConfigDialog() {
-    final controller = TextEditingController(text: ApiService.customIp ?? ApiService.baseUrl);
+    final controller =
+        TextEditingController(text: ApiService.customIp ?? ApiService.baseUrl);
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Server Configuration', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        title: const Text('Server Configuration',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -178,12 +195,14 @@ class _DashboardTabState extends State<DashboardTab> {
             const SizedBox(height: 12),
             TextField(
               controller: controller,
-              decoration: const InputDecoration(hintText: 'http://98.94.207.213:8000'),
+              decoration:
+                  const InputDecoration(hintText: 'http://98.94.207.213:8000'),
             ),
           ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
           ElevatedButton(
             onPressed: () {
               ApiService.setCustomIp(controller.text.trim());
@@ -225,7 +244,8 @@ class _DashboardTabState extends State<DashboardTab> {
                             borderRadius: BorderRadius.circular(12),
                           ),
                           child: const Center(
-                            child: Icon(Icons.document_scanner_rounded, color: AppTheme.primary, size: 22),
+                            child: Icon(Icons.document_scanner_rounded,
+                                color: AppTheme.primary, size: 22),
                           ),
                         ),
                         const SizedBox(width: 12),
@@ -243,7 +263,10 @@ class _DashboardTabState extends State<DashboardTab> {
                             ),
                             Text(
                               'Intelligent Document Search',
-                              style: TextStyle(fontSize: 11, color: AppTheme.textSecondary, fontWeight: FontWeight.w500),
+                              style: TextStyle(
+                                  fontSize: 11,
+                                  color: AppTheme.textSecondary,
+                                  fontWeight: FontWeight.w500),
                             ),
                           ],
                         ),
@@ -253,12 +276,17 @@ class _DashboardTabState extends State<DashboardTab> {
                       children: [
                         // Connected Pill
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 4),
                           decoration: BoxDecoration(
-                            color: _isConnected ? AppTheme.successContainer : const Color(0xFFFEF2F2),
+                            color: _isConnected
+                                ? AppTheme.successContainer
+                                : const Color(0xFFFEF2F2),
                             borderRadius: BorderRadius.circular(20),
                             border: Border.all(
-                              color: _isConnected ? const Color(0xFFA7F3D0) : const Color(0xFFFECACA),
+                              color: _isConnected
+                                  ? const Color(0xFFA7F3D0)
+                                  : const Color(0xFFFECACA),
                             ),
                           ),
                           child: Row(
@@ -268,7 +296,9 @@ class _DashboardTabState extends State<DashboardTab> {
                                 width: 6,
                                 height: 6,
                                 decoration: BoxDecoration(
-                                  color: _isConnected ? AppTheme.success : AppTheme.error,
+                                  color: _isConnected
+                                      ? AppTheme.success
+                                      : AppTheme.error,
                                   shape: BoxShape.circle,
                                 ),
                               ),
@@ -278,7 +308,9 @@ class _DashboardTabState extends State<DashboardTab> {
                                 style: TextStyle(
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.bold,
-                                  color: _isConnected ? const Color(0xFF065F46) : AppTheme.error,
+                                  color: _isConnected
+                                      ? const Color(0xFF065F46)
+                                      : AppTheme.error,
                                 ),
                               ),
                             ],
@@ -297,7 +329,8 @@ class _DashboardTabState extends State<DashboardTab> {
                               shape: BoxShape.circle,
                               border: Border.all(color: AppTheme.border),
                             ),
-                            child: const Icon(Icons.person_outline_rounded, size: 20, color: AppTheme.textPrimary),
+                            child: const Icon(Icons.person_outline_rounded,
+                                size: 20, color: AppTheme.textPrimary),
                           ),
                         ),
                       ],
@@ -324,27 +357,33 @@ class _DashboardTabState extends State<DashboardTab> {
                     children: [
                       const Padding(
                         padding: EdgeInsets.only(left: 14),
-                        child: Icon(Icons.search_rounded, color: AppTheme.textMuted, size: 22),
+                        child: Icon(Icons.search_rounded,
+                            color: AppTheme.textMuted, size: 22),
                       ),
                       Expanded(
                         child: TextField(
                           controller: _searchController,
                           textInputAction: TextInputAction.search,
                           onSubmitted: (_) => _triggerSearch(),
-                          style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500, color: AppTheme.textPrimary),
+                          style: const TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w500,
+                              color: AppTheme.textPrimary),
                           decoration: const InputDecoration(
                             hintText: 'Search text, documents, or objects...',
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
                             focusedBorder: InputBorder.none,
-                            contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 15),
+                            contentPadding: EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 15),
                             fillColor: Colors.transparent,
                           ),
                         ),
                       ),
                       if (_searchController.text.isNotEmpty)
                         IconButton(
-                          icon: const Icon(Icons.close_rounded, size: 18, color: AppTheme.textMuted),
+                          icon: const Icon(Icons.close_rounded,
+                              size: 18, color: AppTheme.textMuted),
                           onPressed: () {
                             _searchController.clear();
                             setState(() {});
@@ -363,7 +402,8 @@ class _DashboardTabState extends State<DashboardTab> {
                               color: AppTheme.primary,
                               borderRadius: BorderRadius.circular(12),
                             ),
-                            child: const Icon(Icons.search_rounded, color: Colors.white, size: 22),
+                            child: const Icon(Icons.search_rounded,
+                                color: Colors.white, size: 22),
                           ),
                         ),
                       ),
@@ -406,9 +446,12 @@ class _DashboardTabState extends State<DashboardTab> {
                         title: 'Camera Scan',
                         subtitle: 'Scan new document',
                         onTap: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(builder: (_) => const CameraScanScreen()),
-                          ).then((_) => _checkServerAndLoadDocuments());
+                          Navigator.of(context)
+                              .push(
+                                MaterialPageRoute(
+                                    builder: (_) => const CameraScanScreen()),
+                              )
+                              .then((_) => _checkServerAndLoadDocuments());
                         },
                       ),
                     ),
@@ -419,9 +462,13 @@ class _DashboardTabState extends State<DashboardTab> {
                         title: 'Gallery Import',
                         subtitle: 'Select from gallery',
                         onTap: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(builder: (_) => const GalleryImportScreen()),
-                          ).then((_) => _checkServerAndLoadDocuments());
+                          Navigator.of(context)
+                              .push(
+                                MaterialPageRoute(
+                                    builder: (_) =>
+                                        const GalleryImportScreen()),
+                              )
+                              .then((_) => _checkServerAndLoadDocuments());
                         },
                       ),
                     ),
@@ -433,9 +480,40 @@ class _DashboardTabState extends State<DashboardTab> {
                   title: 'Sync Folder',
                   subtitle: 'Sync from your folder',
                   onTap: () {
+                    Navigator.of(context)
+                        .push(
+                          MaterialPageRoute(
+                              builder: (_) => const SyncFolderScreen()),
+                        )
+                        .then((_) => _checkServerAndLoadDocuments());
+                  },
+                  isWide: true,
+                ),
+                const SizedBox(height: 12),
+                _buildQuickActionCard(
+                  icon: Icons.school_rounded,
+                  title: 'Steganography Lab',
+                  subtitle: 'Classroom demo: hide & reveal text in sample image',
+                  onTap: () {
                     Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const SyncFolderScreen()),
-                    ).then((_) => _checkServerAndLoadDocuments());
+                      MaterialPageRoute(
+                        builder: (_) => const SteganographyLabScreen(),
+                      ),
+                    );
+                  },
+                  isWide: true,
+                ),
+                const SizedBox(height: 12),
+                _buildQuickActionCard(
+                  icon: Icons.auto_awesome_rounded,
+                  title: 'AI Document Tools',
+                  subtitle: 'Instruction search, change compare, study Q&A & helper',
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const AiToolsScreen(),
+                      ),
+                    );
                   },
                   isWide: true,
                 ),
@@ -472,28 +550,37 @@ class _DashboardTabState extends State<DashboardTab> {
                 SizedBox(
                   height: 154,
                   child: _loadingDocs
-                      ? const Center(child: CircularProgressIndicator(color: AppTheme.primary))
+                      ? const Center(
+                          child: CircularProgressIndicator(
+                              color: AppTheme.primary))
                       : !_isConnected
                           ? Container(
                               width: double.infinity,
-                              padding: const EdgeInsets.symmetric(horizontal: 16),
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 16),
                               decoration: BoxDecoration(
                                 color: const Color(0xFFFEF2F2),
                                 borderRadius: BorderRadius.circular(16),
-                                border: Border.all(color: const Color(0xFFFECACA)),
+                                border:
+                                    Border.all(color: const Color(0xFFFECACA)),
                               ),
                               child: Center(
                                 child: Column(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    const Icon(Icons.wifi_off_rounded, size: 32, color: AppTheme.error),
+                                    const Icon(Icons.wifi_off_rounded,
+                                        size: 32, color: AppTheme.error),
                                     const SizedBox(height: 8),
                                     Text(
-                                      _connectionError ?? 'Backend server is unreachable.',
+                                      _connectionError ??
+                                          'Backend server is unreachable.',
                                       textAlign: TextAlign.center,
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 12.5, color: AppTheme.error, fontWeight: FontWeight.w600),
+                                      style: const TextStyle(
+                                          fontSize: 12.5,
+                                          color: AppTheme.error,
+                                          fontWeight: FontWeight.w600),
                                     ),
                                     const SizedBox(height: 6),
                                     TextButton(
@@ -505,87 +592,130 @@ class _DashboardTabState extends State<DashboardTab> {
                               ),
                             )
                           : _recentDocs.isNotEmpty
-                          ? ListView.separated(
-                              scrollDirection: Axis.horizontal,
-                              itemCount: _recentDocs.length > 8 ? 8 : _recentDocs.length,
-                              separatorBuilder: (_, __) => const SizedBox(width: 12),
-                              itemBuilder: (context, index) {
-                                final doc = _recentDocs[index];
-                                final name = doc['image_name'] as String? ?? 'document_${index + 1}.jpg';
-                                final rawUrl = doc['image_url'] as String? ?? '';
-                                final fullUrl = rawUrl.startsWith('http') ? rawUrl : '${ApiService.baseUrl}$rawUrl';
-                                final text = doc['extracted_text'] as String? ?? '';
-                                final bytes = (doc['file_size_bytes'] as num?)?.toInt() ?? 0;
-                                final sizeLabel = bytes > 0
-                                    ? (bytes < 1024 * 1024
-                                        ? '${(bytes / 1024).toStringAsFixed(0)} KB'
-                                        : '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB')
-                                    : 'Synced';
-                                final dateVal = (doc['primary_date'] as String?) ?? '';
-                                final entities = doc['entities'] as Map<String, dynamic>?;
-                                final imgW = (doc['image_width'] as num?)?.toInt();
-                                final imgH = (doc['image_height'] as num?)?.toInt();
-                                final rawVis = (doc['visual_objects'] as List<dynamic>?) ?? const [];
-                                final visObjs = rawVis
-                                    .whereType<Map<String, dynamic>>()
-                                    .map(VisualObject.fromJson)
-                                    .toList();
+                              ? ListView.separated(
+                                  scrollDirection: Axis.horizontal,
+                                  itemCount: _recentDocs.length > 8
+                                      ? 8
+                                      : _recentDocs.length,
+                                  separatorBuilder: (_, __) =>
+                                      const SizedBox(width: 12),
+                                  itemBuilder: (context, index) {
+                                    final doc = _recentDocs[index];
+                                    final name = doc['image_name'] as String? ??
+                                        'document_${index + 1}.jpg';
+                                    final rawUrl =
+                                        doc['image_url'] as String? ?? '';
+                                    final fullUrl = rawUrl.startsWith('http')
+                                        ? rawUrl
+                                        : '${ApiService.baseUrl}$rawUrl';
+                                    final text =
+                                        doc['extracted_text'] as String? ?? '';
+                                    final bytes =
+                                        (doc['file_size_bytes'] as num?)
+                                                ?.toInt() ??
+                                            0;
+                                    final sizeLabel = bytes > 0
+                                        ? (bytes < 1024 * 1024
+                                            ? '${(bytes / 1024).toStringAsFixed(0)} KB'
+                                            : '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB')
+                                        : 'Synced';
+                                    final dateVal =
+                                        (doc['primary_date'] as String?) ?? '';
+                                    final entities = doc['entities']
+                                        as Map<String, dynamic>?;
+                                    final imgW =
+                                        (doc['image_width'] as num?)?.toInt();
+                                    final imgH =
+                                        (doc['image_height'] as num?)?.toInt();
+                                    final rawVis = (doc['visual_objects']
+                                            as List<dynamic>?) ??
+                                        const [];
+                                    final visObjs = rawVis
+                                        .whereType<Map<String, dynamic>>()
+                                        .map(VisualObject.fromJson)
+                                        .toList();
 
-                                return DocumentCard(
-                                  filename: name,
-                                  imageUrl: fullUrl,
-                                  subtitle: '${dateVal.isNotEmpty ? dateVal : 'Recent'} • $sizeLabel',
-                                  onTap: () {
-                                    Navigator.of(context).push(
-                                      MaterialPageRoute(
-                                        builder: (_) => DocumentDetailScreen(
-                                          imageId: (doc['id'] as num?)?.toInt(),
-                                          title: name,
-                                          imageUrl: fullUrl,
-                                          extractedText: text,
-                                          qrPayload: doc['qr_payload'] as String?,
-                                          visualObjects: visObjs,
-                                          entities: entities,
-                                          fileType: name.toLowerCase().endsWith('.pdf') ? 'PDF' : 'IMAGE',
-                                          fileSize: sizeLabel,
-                                          date: dateVal.isNotEmpty ? dateVal : 'Recent',
-                                          imageWidth: imgW,
-                                          imageHeight: imgH,
-                                          onDeleted: _checkServerAndLoadDocuments,
-                                        ),
-                                      ),
+                                    return DocumentCard(
+                                      filename: name,
+                                      imageUrl: fullUrl,
+                                      subtitle:
+                                          '${dateVal.isNotEmpty ? dateVal : 'Recent'} • $sizeLabel',
+                                      onTap: () {
+                                        Navigator.of(context).push(
+                                          MaterialPageRoute(
+                                            builder: (_) =>
+                                                DocumentDetailScreen(
+                                              imageId:
+                                                  (doc['id'] as num?)?.toInt(),
+                                              title: name,
+                                              imageUrl: fullUrl,
+                                              extractedText: text,
+                                              qrPayload:
+                                                  doc['qr_payload'] as String?,
+                                              indexingStatus:
+                                                  doc['indexing_status']
+                                                      as String?,
+                                              visualObjects: visObjs,
+                                              entities: entities,
+                                              fileType: name
+                                                      .toLowerCase()
+                                                      .endsWith('.pdf')
+                                                  ? 'PDF'
+                                                  : 'IMAGE',
+                                              fileSize: sizeLabel,
+                                              date: dateVal.isNotEmpty
+                                                  ? dateVal
+                                                  : 'Recent',
+                                              imageWidth: imgW,
+                                              imageHeight: imgH,
+                                              onDeleted:
+                                                  _checkServerAndLoadDocuments,
+                                            ),
+                                          ),
+                                        );
+                                      },
                                     );
                                   },
-                                );
-                              },
-                            )
-                          : Container(
-                              width: double.infinity,
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                borderRadius: BorderRadius.circular(16),
-                                border: Border.all(color: AppTheme.border),
-                              ),
-                              child: Center(
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(Icons.document_scanner_outlined, size: 36, color: AppTheme.textMuted),
-                                    const SizedBox(height: 8),
-                                    const Text('No documents scanned yet', style: TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
-                                    const SizedBox(height: 8),
-                                    TextButton(
-                                      onPressed: () {
-                                        Navigator.of(context).push(
-                                          MaterialPageRoute(builder: (_) => const CameraScanScreen()),
-                                        ).then((_) => _checkServerAndLoadDocuments());
-                                      },
-                                      child: const Text('Scan your first document'),
+                                )
+                              : Container(
+                                  width: double.infinity,
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(16),
+                                    border: Border.all(color: AppTheme.border),
+                                  ),
+                                  child: Center(
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(
+                                            Icons.document_scanner_outlined,
+                                            size: 36,
+                                            color: AppTheme.textMuted),
+                                        const SizedBox(height: 8),
+                                        const Text('No documents scanned yet',
+                                            style: TextStyle(
+                                                fontSize: 13,
+                                                color: AppTheme.textSecondary)),
+                                        const SizedBox(height: 8),
+                                        TextButton(
+                                          onPressed: () {
+                                            Navigator.of(context)
+                                                .push(
+                                                  MaterialPageRoute(
+                                                      builder: (_) =>
+                                                          const CameraScanScreen()),
+                                                )
+                                                .then((_) =>
+                                                    _checkServerAndLoadDocuments());
+                                          },
+                                          child: const Text(
+                                              'Scan your first document'),
+                                        ),
+                                      ],
                                     ),
-                                  ],
+                                  ),
                                 ),
-                              ),
-                            ),
                 ),
                 const SizedBox(height: 20),
               ],
@@ -612,7 +742,8 @@ class _DashboardTabState extends State<DashboardTab> {
           decoration: BoxDecoration(
             color: isSelected ? AppTheme.primary : const Color(0xFFF1F5F9),
             borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: isSelected ? AppTheme.primary : AppTheme.border),
+            border: Border.all(
+                color: isSelected ? AppTheme.primary : AppTheme.border),
           ),
           child: Text(
             title,
@@ -669,16 +800,21 @@ class _DashboardTabState extends State<DashboardTab> {
                       children: [
                         Text(
                           title,
-                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: AppTheme.textPrimary),
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 14,
+                              color: AppTheme.textPrimary),
                         ),
                         Text(
                           subtitle,
-                          style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                          style: const TextStyle(
+                              fontSize: 12, color: AppTheme.textSecondary),
                         ),
                       ],
                     ),
                   ),
-                  const Icon(Icons.chevron_right_rounded, color: AppTheme.textMuted),
+                  const Icon(Icons.chevron_right_rounded,
+                      color: AppTheme.textMuted),
                 ],
               )
             : Column(
@@ -702,16 +838,22 @@ class _DashboardTabState extends State<DashboardTab> {
                           children: [
                             Text(
                               title,
-                              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: AppTheme.textPrimary),
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 14,
+                                  color: AppTheme.textPrimary),
                             ),
                             Text(
                               subtitle,
-                              style: const TextStyle(fontSize: 11.5, color: AppTheme.textSecondary),
+                              style: const TextStyle(
+                                  fontSize: 11.5,
+                                  color: AppTheme.textSecondary),
                             ),
                           ],
                         ),
                       ),
-                      const Icon(Icons.chevron_right_rounded, color: AppTheme.textMuted, size: 18),
+                      const Icon(Icons.chevron_right_rounded,
+                          color: AppTheme.textMuted, size: 18),
                     ],
                   ),
                 ],

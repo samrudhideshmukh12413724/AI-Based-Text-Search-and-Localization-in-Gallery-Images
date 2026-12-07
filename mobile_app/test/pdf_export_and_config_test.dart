@@ -21,6 +21,7 @@ void main() {
       'doculens_auth_jwt': 'valid.pdf.jwt',
     });
     await ApiService.resetStateForTesting();
+    ApiService.allowCustomUrlForTesting = true;
     PdfExportService.resetForTesting();
     await ApiService.init();
   });
@@ -42,7 +43,8 @@ void main() {
     expect(ApiService.baseUrl, 'http://98.94.207.213:8000');
   });
 
-  test('PdfExportService validates %PDF- header and rejects invalid payloads', () async {
+  test('PdfExportService validates %PDF- header and rejects invalid payloads',
+      () async {
     expect(
       () => PdfExportService.validatePdfBytes([]),
       throwsA(isA<PdfExportException>()),
@@ -53,14 +55,18 @@ void main() {
     );
 
     final validBytes = '%PDF-1.4\n%test\n%%EOF'.codeUnits;
-    final saved = await PdfExportService.savePdf(validBytes, suggestedName: 'Exam Sheet.jpg');
+    final saved = await PdfExportService.savePdf(validBytes,
+        suggestedName: 'Exam Sheet.jpg');
     expect(saved.fileName, 'Exam_Sheet_searchable.pdf');
     expect(File(saved.filePath).existsSync(), isTrue);
-    expect(File(saved.filePath).readAsBytesSync().take(5).toList(), [0x25, 0x50, 0x44, 0x46, 0x2D]);
+    expect(File(saved.filePath).readAsBytesSync().take(5).toList(),
+        [0x25, 0x50, 0x44, 0x46, 0x2D]);
     await File(saved.filePath).delete();
   });
 
-  testWidgets('DocumentDetailScreen saves PDF and provides Open and Share actions plus error reporting', (tester) async {
+  testWidgets(
+      'DocumentDetailScreen saves PDF and provides Open and Share actions plus error reporting',
+      (tester) async {
     tester.view.physicalSize = const Size(1080, 1920);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -83,10 +89,12 @@ void main() {
 
     ApiService.testHttpClient = MockClient((req) async {
       if (req.url.path == '/images/77/relationships') {
-        return http.Response(jsonEncode({'image_id': 77, 'relationships': []}), 200);
+        return http.Response(
+            jsonEncode({'image_id': 77, 'relationships': []}), 200);
       }
       if (req.url.path == '/images/77/export-pdf') {
-        return http.Response.bytes(Uint8List.fromList('%PDF-1.4\n%%EOF'.codeUnits), 200);
+        return http.Response.bytes(
+            Uint8List.fromList('%PDF-1.4\n%%EOF'.codeUnits), 200);
       }
       return http.Response('Not found', 404);
     });
@@ -111,7 +119,8 @@ void main() {
     expect(
       find.descendant(
         of: find.byType(ExportedPdfBanner),
-        matching: find.textContaining('Downloads/DocuLens/marksheet_searchable.pdf'),
+        matching:
+            find.textContaining('Downloads/DocuLens/marksheet_searchable.pdf'),
       ),
       findsOneWidget,
     );
@@ -125,13 +134,16 @@ void main() {
     expect(shareCalled, isTrue);
   });
 
-  testWidgets('DocumentDetailScreen shows useful error when PDF export fails', (tester) async {
+  testWidgets('DocumentDetailScreen shows useful error when PDF export fails',
+      (tester) async {
     ApiService.testHttpClient = MockClient((req) async {
       if (req.url.path == '/images/78/relationships') {
-        return http.Response(jsonEncode({'image_id': 78, 'relationships': []}), 200);
+        return http.Response(
+            jsonEncode({'image_id': 78, 'relationships': []}), 200);
       }
       if (req.url.path == '/images/78/export-pdf') {
-        return http.Response(jsonEncode({'detail': 'Image file not found on disk'}), 404);
+        return http.Response(
+            jsonEncode({'detail': 'Image file not found on disk'}), 404);
       }
       return http.Response('Not found', 404);
     });

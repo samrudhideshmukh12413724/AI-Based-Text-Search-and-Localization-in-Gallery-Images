@@ -5,12 +5,12 @@ from app.main import search_images, SearchRequest
 
 
 TARGET_QUERIES = [
-    ("Kesariyo", "1000182254", 1.0),
+    ("Kesariyo", "1000182254", 0.85),
     ("Avneet", "1000182254", 1.0),
     ("Kaur", "1000182254", 1.0),
     ("Yash Lawns", "1000182254", 1.0),
     ("Title Sponsor", "1000182254", 1.0),
-    ("Spanish", "1000181517", 1.0),
+    ("progress Spanish", "1000181517", 1.0),
     ("Narhari", "1000180211", 1.0),
     ("Apple", "Screenshot 2026-09-02", 1.0),
     ("Google", "Screenshot 2026-09-02", 1.0),

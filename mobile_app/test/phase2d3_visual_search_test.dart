@@ -21,6 +21,7 @@ void main() {
       'doculens_auth_jwt': 'valid.test.jwt',
     });
     await ApiService.resetStateForTesting();
+    ApiService.allowCustomUrlForTesting = true;
     await ApiService.init();
   });
 
@@ -29,7 +30,9 @@ void main() {
     await ApiService.resetStateForTesting();
   });
 
-  testWidgets('Phase 2D.3 — Visual AI filter queries /search/visual_region and renders visual summary', (tester) async {
+  testWidgets(
+      'Phase 2D.3 — Visual AI filter queries /search/visual_region and renders visual summary',
+      (tester) async {
     final requestedPaths = <String>[];
     ApiService.testHttpClient = MockClient((req) async {
       requestedPaths.add(req.url.path);
@@ -49,6 +52,7 @@ void main() {
                 'matched_text': '(no text detected)',
                 'preview_snippet': '',
                 'similarity_score': 0.289,
+                'visual_similarity': 0.289,
                 'search_type': 'visual',
                 'has_visual_objects': true,
                 'visual_summary': 'Matched golden retriever dog at Center',
@@ -58,7 +62,12 @@ void main() {
                     'label': 'Visual Match: Center',
                     'location_desc': 'Center',
                     'bbox': {'x': 40, 'y': 50, 'width': 200, 'height': 180},
-                    'normalized_bbox': {'x': 0.1, 'y': 0.12, 'width': 0.5, 'height': 0.45},
+                    'normalized_bbox': {
+                      'x': 0.1,
+                      'y': 0.12,
+                      'width': 0.5,
+                      'height': 0.45
+                    },
                     'confidence': 0.289,
                   },
                 ],
@@ -87,21 +96,26 @@ void main() {
     expect(find.byType(SearchResultCard), findsOneWidget);
     expect(find.text('dog_park.jpg'), findsOneWidget);
     expect(find.text('VISUAL'), findsOneWidget);
-    expect(find.text('29%'), findsOneWidget);
+    expect(find.text('CLIP 0.29'), findsOneWidget);
+    expect(find.text('29%'), findsNothing);
     expect(
-      find.textContaining('Matched golden retriever dog at Center', findRichText: true),
+      find.textContaining('Matched golden retriever dog at Center',
+          findRichText: true),
       findsOneWidget,
     );
   });
 
-  testWidgets('Phase 2D.3 — Visual AI displays honest HTTP 503 error and redirects on HTTP 401', (tester) async {
+  testWidgets(
+      'Phase 2D.3 — Visual AI displays honest HTTP 503 error and redirects on HTTP 401',
+      (tester) async {
     int callCount = 0;
     ApiService.testHttpClient = MockClient((req) async {
       if (req.url.path == '/search/visual_region') {
         callCount++;
         if (callCount == 1) {
           return http.Response(
-            jsonEncode({'detail': 'Visual search service error: CLIP unavailable'}),
+            jsonEncode(
+                {'detail': 'Visual search service error: CLIP unavailable'}),
             503,
             headers: {'content-type': 'application/json'},
           );

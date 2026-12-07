@@ -22,12 +22,12 @@ def test_compute_exact_score_direct_match():
 
 
 def test_compute_exact_score_compound_word():
-    """Compound words like 'yash' in 'yashlawns' should score 1.0."""
+    """Compound-word fragments remain recoverable without a perfect exact score."""
     score = compute_exact_score("yash", "VENUE YASHLAWNS OCT 15", "ticket.jpg")
-    assert score == 1.0
+    assert score == 0.9
 
     score2 = compute_exact_score("lawns", "VENUE YASHLAWNS OCT 15", "ticket.jpg")
-    assert score2 == 1.0
+    assert score2 == 0.9
 
 
 def test_compute_exact_score_multiword_collapsed_ocr():
@@ -46,3 +46,9 @@ def test_compute_exact_score_no_match():
     """Completely irrelevant queries should score 0.0."""
     score = compute_exact_score("submarine", "University admission notice 2026", "notice.jpg")
     assert score == 0.0
+
+
+def test_compute_exact_score_does_not_reward_arbitrary_substrings():
+    """A query embedded inside a different word must not receive an exact score."""
+    score = compute_exact_score("cat", "The education department", "concatenate.jpg")
+    assert score < 0.65

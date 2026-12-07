@@ -30,12 +30,8 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   Future<void> _probeServerStatus() async {
-    try {
-      await _api.findWorkingBaseUrl();
-      if (mounted) setState(() => _isServerConnected = true);
-    } catch (_) {
-      if (mounted) setState(() => _isServerConnected = false);
-    }
+    final connected = await _api.checkHealthForUrl(ApiService.baseUrl);
+    if (mounted) setState(() => _isServerConnected = connected);
   }
 
   @override
@@ -56,7 +52,8 @@ class _AuthScreenState extends State<AuthScreen> {
     final password = _passwordController.text;
 
     if (username.isEmpty || password.isEmpty) {
-      setState(() => _errorMessage = 'Please enter both username/email and password.');
+      setState(
+          () => _errorMessage = 'Please enter both username and password.');
       return;
     }
 
@@ -65,9 +62,21 @@ class _AuthScreenState extends State<AuthScreen> {
       _errorMessage = null;
     });
 
+    var usernameAlreadyExists = false;
     try {
       if (_isRegisterMode) {
-        await _api.register(username, password);
+        try {
+          await _api.register(username, password);
+        } on ApiException catch (error) {
+          final alreadyRegistered = error.statusCode == 400 &&
+              error.message
+                  .toLowerCase()
+                  .contains('username already registered');
+          if (!alreadyRegistered) rethrow;
+          usernameAlreadyExists = true;
+          // A prior signup may have succeeded even if its response was lost.
+          // Verify the supplied password through the normal login flow.
+        }
       }
       await _api.login(username, password);
       if (mounted) {
@@ -76,8 +85,13 @@ class _AuthScreenState extends State<AuthScreen> {
     } catch (e) {
       if (mounted) {
         String err = ApiService.cleanErrorMessage(e);
-        if (err.contains('Incorrect username or password')) {
-          err = 'Incorrect username or password.\n💡 New user? Tap "Create Account" below to register this username!';
+        if (err.contains('Incorrect username or password') &&
+            usernameAlreadyExists) {
+          err =
+              'This username is already registered. Switch to Sign In and use its existing password.';
+        } else if (err.contains('Incorrect username or password')) {
+          err =
+              'Incorrect username or password.\n💡 New user? Tap "Create Account" below to register this username!';
         }
         setState(() {
           _errorMessage = err;
@@ -91,7 +105,8 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   Future<void> _continueAsGuest() async {
-    await _api.logout(); // Ensure no stale user JWT remains active in guest mode
+    await _api
+        .logout(); // Ensure no stale user JWT remains active in guest mode
     if (mounted) {
       _navigateToMainShell();
     }
@@ -106,12 +121,14 @@ class _AuthScreenState extends State<AuthScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: const Row(
             children: [
               Icon(Icons.dns_rounded, color: AppTheme.primary, size: 22),
               SizedBox(width: 8),
-              Text('Server Connection', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+              Text('Server Connection',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
             ],
           ),
           content: Column(
@@ -127,8 +144,10 @@ class _AuthScreenState extends State<AuthScreen> {
                 controller: controller,
                 decoration: InputDecoration(
                   hintText: 'http://98.94.207.213:8000 or local LAN IP',
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                 ),
                 style: const TextStyle(fontSize: 13.5),
               ),
@@ -139,7 +158,9 @@ class _AuthScreenState extends State<AuthScreen> {
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
-                    color: statusMsg!.contains('✅') ? Colors.green : AppTheme.error,
+                    color: statusMsg!.contains('✅')
+                        ? Colors.green
+                        : AppTheme.error,
                   ),
                 ),
               ],
@@ -158,39 +179,46 @@ class _AuthScreenState extends State<AuthScreen> {
                         testing = true;
                         statusMsg = null;
                       });
-                        final newUrl = controller.text.trim();
-                        ApiService.setCustomIp(newUrl);
-                        try {
-                          final working = await _api.findWorkingBaseUrl();
-                          if (!ctx.mounted) return;
-                          setDialogState(() {
-                            statusMsg = 'Connected: $working ✅';
-                            testing = false;
-                          });
-                          if (mounted) {
-                            setState(() => _isServerConnected = true);
-                          }
-                          Future.delayed(const Duration(milliseconds: 700), () {
-                            if (ctx.mounted) Navigator.pop(ctx);
-                          });
-                        } catch (err) {
-                          if (!ctx.mounted) return;
-                          setDialogState(() {
-                            statusMsg = 'Connection failed: ${ApiService.cleanErrorMessage(err)}';
-                            testing = false;
-                          });
-                          if (mounted) {
-                            setState(() => _isServerConnected = false);
-                          }
+                      final newUrl = controller.text.trim();
+                      ApiService.setCustomIp(newUrl);
+                      try {
+                        final working = await _api.findWorkingBaseUrl();
+                        if (!ctx.mounted) return;
+                        setDialogState(() {
+                          statusMsg = 'Connected: $working ✅';
+                          testing = false;
+                        });
+                        if (mounted) {
+                          setState(() => _isServerConnected = true);
                         }
+                        Future.delayed(const Duration(milliseconds: 700), () {
+                          if (ctx.mounted) Navigator.pop(ctx);
+                        });
+                      } catch (err) {
+                        if (!ctx.mounted) return;
+                        setDialogState(() {
+                          statusMsg =
+                              'Connection failed: ${ApiService.cleanErrorMessage(err)}';
+                          testing = false;
+                        });
+                        if (mounted) {
+                          setState(() => _isServerConnected = false);
+                        }
+                      }
                     },
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppTheme.primary,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8)),
               ),
               child: testing
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                  : const Text('Save & Test', style: TextStyle(color: Colors.white)),
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                          color: Colors.white, strokeWidth: 2))
+                  : const Text('Save & Test',
+                      style: TextStyle(color: Colors.white)),
             ),
           ],
         ),
@@ -217,7 +245,8 @@ class _AuthScreenState extends State<AuthScreen> {
                     onTap: _showServerConfigDialog,
                     borderRadius: BorderRadius.circular(20),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
                       decoration: BoxDecoration(
                         color: const Color(0xFFF1F5F9),
                         borderRadius: BorderRadius.circular(20),
@@ -232,7 +261,9 @@ class _AuthScreenState extends State<AuthScreen> {
                             decoration: BoxDecoration(
                               color: _isServerConnected == null
                                   ? AppTheme.textMuted
-                                  : (_isServerConnected! ? AppTheme.success : AppTheme.error),
+                                  : (_isServerConnected!
+                                      ? AppTheme.success
+                                      : AppTheme.error),
                               shape: BoxShape.circle,
                             ),
                           ),
@@ -242,7 +273,9 @@ class _AuthScreenState extends State<AuthScreen> {
                             style: TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.w600,
-                              color: _isServerConnected == false ? AppTheme.error : AppTheme.textSecondary,
+                              color: _isServerConnected == false
+                                  ? AppTheme.error
+                                  : AppTheme.textSecondary,
                             ),
                           ),
                         ],
@@ -320,7 +353,8 @@ class _AuthScreenState extends State<AuthScreen> {
                 // Error Banner
                 if (_errorMessage != null) ...[
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 10),
                     decoration: BoxDecoration(
                       color: const Color(0xFFFEF2F2),
                       borderRadius: BorderRadius.circular(10),
@@ -328,12 +362,14 @@ class _AuthScreenState extends State<AuthScreen> {
                     ),
                     child: Row(
                       children: [
-                        const Icon(Icons.error_outline, size: 18, color: AppTheme.error),
+                        const Icon(Icons.error_outline,
+                            size: 18, color: AppTheme.error),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
                             _errorMessage!,
-                            style: const TextStyle(fontSize: 12, color: AppTheme.error),
+                            style: const TextStyle(
+                                fontSize: 12, color: AppTheme.error),
                           ),
                         ),
                       ],
@@ -346,10 +382,12 @@ class _AuthScreenState extends State<AuthScreen> {
                 TextField(
                   controller: _usernameController,
                   keyboardType: TextInputType.emailAddress,
-                  style: const TextStyle(fontSize: 14.5, color: AppTheme.textPrimary),
+                  style: const TextStyle(
+                      fontSize: 14.5, color: AppTheme.textPrimary),
                   decoration: InputDecoration(
-                    hintText: 'Email or username',
-                    prefixIcon: const Icon(Icons.mail_outline_rounded, size: 20, color: AppTheme.textMuted),
+                    hintText: 'Username',
+                    prefixIcon: const Icon(Icons.mail_outline_rounded,
+                        size: 20, color: AppTheme.textMuted),
                     fillColor: const Color(0xFFF8FAFC),
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(14),
@@ -365,17 +403,22 @@ class _AuthScreenState extends State<AuthScreen> {
                 TextField(
                   controller: _passwordController,
                   obscureText: _obscurePassword,
-                  style: const TextStyle(fontSize: 14.5, color: AppTheme.textPrimary),
+                  style: const TextStyle(
+                      fontSize: 14.5, color: AppTheme.textPrimary),
                   decoration: InputDecoration(
                     hintText: 'Password',
-                    prefixIcon: const Icon(Icons.lock_outline_rounded, size: 20, color: AppTheme.textMuted),
+                    prefixIcon: const Icon(Icons.lock_outline_rounded,
+                        size: 20, color: AppTheme.textMuted),
                     suffixIcon: IconButton(
                       icon: Icon(
-                        _obscurePassword ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                        _obscurePassword
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
                         size: 20,
                         color: AppTheme.textMuted,
                       ),
-                      onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
+                      onPressed: () =>
+                          setState(() => _obscurePassword = !_obscurePassword),
                     ),
                     fillColor: const Color(0xFFF8FAFC),
                     border: OutlineInputBorder(
@@ -398,17 +441,22 @@ class _AuthScreenState extends State<AuthScreen> {
                     onPressed: _loading ? null : _submitAuth,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppTheme.primary,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14)),
                     ),
                     child: _loading
                         ? const SizedBox(
                             width: 22,
                             height: 22,
-                            child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.2),
+                            child: CircularProgressIndicator(
+                                color: Colors.white, strokeWidth: 2.2),
                           )
                         : Text(
                             _isRegisterMode ? 'Create Account' : 'Sign In',
-                            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white),
+                            style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white),
                           ),
                   ),
                 ),
@@ -422,12 +470,17 @@ class _AuthScreenState extends State<AuthScreen> {
                     onPressed: _continueAsGuest,
                     style: OutlinedButton.styleFrom(
                       backgroundColor: Colors.white,
-                      side: const BorderSide(color: AppTheme.border, width: 1.2),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      side:
+                          const BorderSide(color: AppTheme.border, width: 1.2),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14)),
                     ),
                     child: const Text(
                       'Continue as Guest',
-                      style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: AppTheme.textPrimary),
+                      style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppTheme.textPrimary),
                     ),
                   ),
                 ),
@@ -438,8 +491,11 @@ class _AuthScreenState extends State<AuthScreen> {
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Text(
-                      _isRegisterMode ? 'Already have an account? ' : "Don't have an account? ",
-                      style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary),
+                      _isRegisterMode
+                          ? 'Already have an account? '
+                          : "Don't have an account? ",
+                      style: const TextStyle(
+                          fontSize: 13, color: AppTheme.textSecondary),
                     ),
                     GestureDetector(
                       onTap: () {
@@ -505,14 +561,30 @@ class _AuthScreenState extends State<AuthScreen> {
                     color: const Color(0xFFEEF2FF),
                     borderRadius: BorderRadius.circular(6),
                   ),
-                  child: const Icon(Icons.badge_outlined, size: 14, color: AppTheme.primary),
+                  child: const Icon(Icons.badge_outlined,
+                      size: 14, color: AppTheme.primary),
                 ),
                 const SizedBox(height: 10),
-                Container(width: 50, height: 4, decoration: BoxDecoration(color: const Color(0xFFCBD5E1), borderRadius: BorderRadius.circular(2))),
+                Container(
+                    width: 50,
+                    height: 4,
+                    decoration: BoxDecoration(
+                        color: const Color(0xFFCBD5E1),
+                        borderRadius: BorderRadius.circular(2))),
                 const SizedBox(height: 6),
-                Container(width: 60, height: 4, decoration: BoxDecoration(color: const Color(0xFFE2E8F0), borderRadius: BorderRadius.circular(2))),
+                Container(
+                    width: 60,
+                    height: 4,
+                    decoration: BoxDecoration(
+                        color: const Color(0xFFE2E8F0),
+                        borderRadius: BorderRadius.circular(2))),
                 const SizedBox(height: 6),
-                Container(width: 40, height: 4, decoration: BoxDecoration(color: const Color(0xFFE2E8F0), borderRadius: BorderRadius.circular(2))),
+                Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                        color: const Color(0xFFE2E8F0),
+                        borderRadius: BorderRadius.circular(2))),
               ],
             ),
           ),

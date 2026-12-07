@@ -83,12 +83,12 @@ def compute_exact_score(query: str, text: str, filename: str) -> float:
     clean_text = unquote(text).replace("_", " ").replace("-", " ").replace("%20", " ")
     full_text = f"{clean_fn} {clean_text}".lower()
 
-    # Direct match in clean filename
-    if q in clean_fn.lower():
+    # Exact phrase matches must respect token boundaries; compound OCR recovery
+    # remains available through the token-level logic below.
+    if re.search(r"(?<!\w)" + re.escape(q) + r"(?!\w)", clean_fn.lower()):
         return 1.0
 
-    # Direct whole word / phrase match in document text
-    if q in clean_text.lower():
+    if re.search(r"(?<!\w)" + re.escape(q) + r"(?!\w)", clean_text.lower()):
         return 1.0
 
     # Numeric exact matching: numbers must appear as complete number tokens, not single-digit subsets

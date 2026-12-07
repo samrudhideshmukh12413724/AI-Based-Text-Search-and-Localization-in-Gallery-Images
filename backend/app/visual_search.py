@@ -22,6 +22,7 @@ from transformers import CLIPModel, CLIPTokenizer
 
 from app import database
 from app.visual_region_extractor import get_visual_region_extractor, VisualRegion
+from app.visual_refinement.clip_refiner import DEFAULT_VISUAL_THRESHOLD
 
 MODEL_NAME = "openai/clip-vit-base-patch32"
 
@@ -134,7 +135,7 @@ class VisualSearchEngine:
         self,
         query: str,
         top_k: int = 10,
-        threshold: float = 0.210,
+        threshold: float = DEFAULT_VISUAL_THRESHOLD,
         user_id: int | None = None,
         use_refinement: bool = True,
         bypass_cache: bool = False,

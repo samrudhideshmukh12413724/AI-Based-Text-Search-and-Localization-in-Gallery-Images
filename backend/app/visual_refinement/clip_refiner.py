@@ -13,7 +13,7 @@ from app import database
 from app.visual_refinement.prompts import build_prompt_ensemble, sanitize_query
 from app.visual_refinement.ranking import rank_visual_candidates
 
-DEFAULT_VISUAL_THRESHOLD: float = 0.250
+DEFAULT_VISUAL_THRESHOLD: float = 0.300
 DEFAULT_CACHE_MAX_SIZE: int = 256
 
 

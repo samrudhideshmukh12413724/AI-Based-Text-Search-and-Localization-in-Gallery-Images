@@ -47,6 +47,7 @@ from app.semantic_search import (
 from app.semantic_search import semantic_search as run_semantic_search
 from app.visual_detector import get_visual_detector
 from app.visual_search import get_visual_search_engine
+from app.visual_refinement.clip_refiner import DEFAULT_VISUAL_THRESHOLD
 from app.captioning import generate_caption
 from app.qr_decoder import extract_qr_payloads
 from app.steganography import extract_stego_text, compute_document_hash
@@ -286,9 +287,20 @@ def get_image_metadata(
 @app.on_event("startup")
 def on_startup() -> None:
     database.init_db()
-    # Pre-warm vision-language and semantic models on startup
-    get_visual_search_engine()
-    build_embeddings_index()
+    # On low-memory EC2 instances (e.g., t2.micro/t3.micro 1GB RAM), pre-warming
+    # CLIP + SentenceTransformer synchronously blocks port 8000 for 40-60s and can
+    # trigger OOM kills. Lazy-load on demand unless DOCULENS_PREWARM_MODELS=1.
+    if os.getenv("DOCULENS_PREWARM_MODELS", "0") == "1":
+        import threading
+
+        def _prewarm() -> None:
+            try:
+                get_visual_search_engine()
+                build_embeddings_index()
+            except Exception as exc:
+                print(f"[Startup] Background model pre-warm skipped: {exc}")
+
+        threading.Thread(target=_prewarm, daemon=True).start()
 
 
 @app.get("/health")
@@ -309,7 +321,7 @@ def root_dashboard():
 
     apk_available = apk_path.is_file()
     apk_btn_html = """
-        <a href="/download" style="display:inline-block; padding:12px 26px; background:#4f46e5; color:#fff; text-decoration:none; border-radius:10px; font-weight:600; font-size:15px; margin: 16px 0; box-shadow:0 6px 20px rgba(79,70,229,0.4); transition: transform 0.2s;">
+        <a href="/download/apk" style="display:inline-block; padding:12px 26px; background:#4f46e5; color:#fff; text-decoration:none; border-radius:10px; font-weight:600; font-size:15px; margin: 16px 0; box-shadow:0 6px 20px rgba(79,70,229,0.4); transition: transform 0.2s;">
             📲 Download DocuLens AI Android APK
         </a>
     """ if apk_available else """
@@ -455,6 +467,7 @@ def root_dashboard():
     return HTMLResponse(content=html)
 
 
+@app.get("/download")
 @app.get("/download/apk")
 def download_app_apk():
     """Direct worldwide download of the compiled Android APK."""
@@ -549,6 +562,67 @@ class SearchRequest(BaseModel):
     format: Optional[str] = None
     visual_type: Optional[str] = None
     entity_type: Optional[str] = None
+
+
+@app.post("/search/qr")
+def search_qr_payloads_endpoint(
+    body: SearchRequest,
+    current_user: dict = Depends(auth.get_current_user),
+):
+    """Search decoded QR contents directly within the authenticated tenant."""
+    query = body.query.strip()
+    if not query:
+        return {
+            "query": body.query,
+            "search_type": "qr",
+            "count": 0,
+            "message": "Please enter a search query.",
+            "results": [],
+        }
+    if current_user.get("id") == -1:
+        return {
+            "query": query,
+            "search_type": "qr",
+            "count": 0,
+            "message": "Please log in or supply a valid guest session.",
+            "results": [],
+        }
+
+    user_id = None if current_user.get("is_admin", False) else current_user.get("id")
+    rows = database.search_qr_payloads(query, user_id=user_id)
+    results = []
+    for row in rows:
+        payload = (row.get("qr_payload") or "").strip()
+        visual_info = _extract_visual_info(row)
+        results.append({
+            "id": row["id"],
+            "image_name": row["image_name"],
+            "image_path": row.get("image_path", ""),
+            "image_url": f"/uploads/{row['image_name']}",
+            "matched_text": payload,
+            "preview_snippet": payload[:240],
+            "similarity_score": 1.0,
+            "search_type": "qr",
+            "match_reason": "Matched decoded QR payload",
+            "qr_payload": payload,
+            "entities": row.get("entities", {}),
+            "indexing_status": row.get("indexing_status", "completed"),
+            "has_visual_objects": visual_info["has_visual_objects"],
+            "visual_objects": visual_info["visual_objects"],
+            "visual_summary": visual_info["visual_summary"],
+            "file_size_bytes": row.get("file_size_bytes", 0),
+            "image_width": row.get("image_width", 0),
+            "image_height": row.get("image_height", 0),
+            "primary_date": row.get("primary_date", ""),
+            "pdf_url": f"/images/{row['id']}/export-pdf",
+        })
+    return {
+        "query": query,
+        "search_type": "qr",
+        "count": len(results),
+        "message": f"Found {len(results)} QR payload match(es).",
+        "results": results,
+    }
 
 
 def _build_ocr_visual_boxes(word_boxes: list[dict] | None, img_w: int | None, img_h: int | None) -> list[dict]:
@@ -1436,22 +1510,7 @@ def search_images(
         or (len(clean_q_raw) <= 3 and not clean_q_raw.isalpha())
         or has_mixed_alnum_token
     )
-    VISUAL_TARGET_KEYWORDS = {
-        "stamp", "seal", "signature", "sign", "qr", "qrcode", "barcode", "logo",
-        "photo", "picture", "image", "portrait", "face", "car", "cat", "dog",
-        "diagram", "chart", "graph", "map", "table", "icon", "drawing", "badge",
-        "passport", "steganography", "group", "festival", "navratri", "traditional",
-        "dress", "people", "person", "celebration", "gathering", "dance", "culture",
-        "event", "outfit", "attire", "costume", "sari", "kurta", "party", "wedding",
-        "selfie", "pose", "friends", "family", "men", "women", "boy", "girl", "crowd",
-        "camera", "flower", "tree", "house", "building", "animal", "bird", "laptop",
-        "phone", "bike", "food", "plate", "bottle", "cup", "book", "mountain",
-        "beach", "sky", "shirt", "shoes", "watch", "glasses", "flag", "trophy",
-        "medal", "painting", "sketch", "watermark",
-    }
-    q_token_set = set(q_words_raw)
-    is_visual_target_query = bool(q_token_set & VISUAL_TARGET_KEYWORDS)
-    v_thresh = 0.245 if is_visual_target_query else 0.265
+    v_thresh = DEFAULT_VISUAL_THRESHOLD
     scoped_docs_for_ood = database.list_images(user_id=scoped_user_id)
     is_gibberish_q = has_ungrounded_gibberish(body.query, scoped_docs_for_ood)
 
@@ -1723,7 +1782,7 @@ def search_images(
             v_raw = visual_candidates[img_id]["score"]
             if is_numeric_query and v_raw < 0.300:
                 continue
-            min_cutoff = 0.245 if is_visual_target_query else 0.265
+            min_cutoff = DEFAULT_VISUAL_THRESHOLD
             if v_raw < min_cutoff:
                 continue
             v_norm = round(_norm_vis_score(v_raw), 3)
@@ -1745,6 +1804,7 @@ def search_images(
             card_item["visual_objects"] = visual_objects
             card_item["visual_summary"] = f"Matched {body.query} at {best_reg.get('location_desc', 'Document')}"
             card_item["similarity_score"] = v_norm
+            card_item["visual_similarity"] = round(v_raw, 3)
             card_item["search_type"] = "visual"
         # Structured Entities, Real Metadata, and Searchable PDF Export URL
         card_item["pdf_url"] = f"/images/{img_id}/export-pdf"
@@ -2039,7 +2099,12 @@ def search_visual_region(
     else:
         try:
             v_engine = get_visual_search_engine()
-            v_matches = v_engine.search(body.query, top_k=25, threshold=0.245, user_id=scoped_user_id)
+            v_matches = v_engine.search(
+                body.query,
+                top_k=25,
+                threshold=DEFAULT_VISUAL_THRESHOLD,
+                user_id=scoped_user_id,
+            )
         except Exception as exc:
             raise HTTPException(status_code=503, detail=f"Visual search service error: {exc}")
 
@@ -2074,6 +2139,7 @@ def search_visual_region(
             "image_url": f"/uploads/{img_name}",
             "matched_text": raw_text,
             "similarity_score": doc["similarity_score"],
+            "visual_similarity": round(float(doc["similarity_score"]), 3),
             "search_type": "visual",
             "file_size_bytes": db_row.get("file_size_bytes", 0),
             "image_width": db_row.get("image_width", 0),
@@ -2292,21 +2358,39 @@ def stego_crypto_verify(
     if not current_user.get("is_admin", False) and row.get("user_id") != current_user.get("id"):
         raise HTTPException(403, "Tenant access denied: You do not have permission to access another user's document.")
 
+    from app.steganography import extract_stego_text
+
     img_path = Path(row["image_path"])
     signed_sibling = img_path.with_name(f"{img_path.stem}_signed.png")
     target_path = img_path if img_path.suffix.lower() == ".png" else signed_sibling
     if not target_path.is_file():
-        raise HTTPException(404, "Signed lossless PNG file not found on disk.")
-
-    from app.steganography import extract_stego_text
+        hidden_text = (row.get("stego_payload") or "").strip()
+        if not hidden_text and img_path.is_file():
+            hidden_text = extract_stego_text(img_path)
+        return {
+            "image_id": image_id,
+            "verified": False,
+            "has_hidden_data": bool(hidden_text),
+            "hidden_stego_text": hidden_text,
+            "status": "HIDDEN_LSB_TEXT_FOUND" if hidden_text else "NO_SIGNED_PNG_ON_DISK",
+            "message": (
+                f"Hidden LSB text detected: {hidden_text}"
+                if hidden_text
+                else "No hidden steganography data or Ed25519 signed PNG found for this image."
+            ),
+        }
 
     entities = row.get("entities", {})
     ocr_text = row.get("extracted_text", "")
     extracted_stego = extract_stego_text(target_path)
     res = stego_crypto_binding.verify_crypto_binding_signature(target_path, extracted_stego, ocr_text, entities)
+    if extracted_stego and not extracted_stego.startswith("ED25519_SIG:") and not res.get("verified"):
+        res["message"] = f"Hidden LSB text detected: {extracted_stego}"
     return {
         "image_id": image_id,
         "verified_file": target_path.name,
+        "has_hidden_data": bool(extracted_stego),
+        "hidden_stego_text": extracted_stego,
         **res,
     }
 

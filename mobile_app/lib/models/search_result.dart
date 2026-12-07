@@ -57,6 +57,7 @@ class SearchResult {
   final String imageUrl;
   final String matchedText;
   final double? similarityScore;
+  final double? visualSimilarity;
   final String? searchType;
   final String previewSnippet;
   final List<String> highlightTerms;
@@ -81,6 +82,7 @@ class SearchResult {
     required this.imageUrl,
     required this.matchedText,
     this.similarityScore,
+    this.visualSimilarity,
     this.searchType,
     this.previewSnippet = '',
     this.highlightTerms = const [],
@@ -119,11 +121,15 @@ class SearchResult {
       imageUrl: url.startsWith('http') ? url : '$baseUrl$url',
       matchedText: (json['matched_text'] as String?) ?? '',
       similarityScore: score != null ? (score as num).toDouble() : null,
+      visualSimilarity: (json['visual_similarity'] as num?)?.toDouble(),
       searchType: (json['search_type'] as String?) ?? defaultSearchType,
-      previewSnippet: (json['preview_snippet'] as String?) ?? (json['matched_text'] as String?) ?? '',
+      previewSnippet: (json['preview_snippet'] as String?) ??
+          (json['matched_text'] as String?) ??
+          '',
       highlightTerms: rawHighlights.map((e) => e.toString()).toList(),
       matchedConcepts: rawConcepts.map((e) => e.toString()).toList(),
-      hasVisualObjects: (json['has_visual_objects'] as bool?) ?? (rawVisualObjs.isNotEmpty),
+      hasVisualObjects:
+          (json['has_visual_objects'] as bool?) ?? (rawVisualObjs.isNotEmpty),
       visualSummary: (json['visual_summary'] as String?) ?? '',
       visualObjects: rawVisualObjs
           .whereType<Map<String, dynamic>>()
@@ -131,7 +137,9 @@ class SearchResult {
           .toList(),
       qrPayload: (json['qr_payload'] as String?) ?? '',
       stegoPayload: (json['stego_payload'] as String?) ?? '',
-      pdfUrl: rawPdfUrl != null ? (rawPdfUrl.startsWith('http') ? rawPdfUrl : '$baseUrl$rawPdfUrl') : '$baseUrl/images/${json['id']}/export-pdf',
+      pdfUrl: rawPdfUrl != null
+          ? (rawPdfUrl.startsWith('http') ? rawPdfUrl : '$baseUrl$rawPdfUrl')
+          : '$baseUrl/images/${json['id']}/export-pdf',
       entities: rawEntities,
       indexingStatus: (json['indexing_status'] as String?) ?? 'completed',
       matchReason: json['match_reason'] as String?,
@@ -173,7 +181,8 @@ class SearchResponse {
       message: (json['message'] as String?) ?? '',
       results: rawResults
           .whereType<Map<String, dynamic>>()
-          .map((e) => SearchResult.fromJson(e, baseUrl, defaultSearchType: searchType))
+          .map((e) =>
+              SearchResult.fromJson(e, baseUrl, defaultSearchType: searchType))
           .toList(),
     );
   }
@@ -221,14 +230,16 @@ class RelatedImage {
             .replaceAll('shared_', '')
             .replaceAll('_', ' ')
             .split(' ')
-            .map((w) => w.isNotEmpty ? '${w[0].toUpperCase()}${w.substring(1)}' : '')
+            .map((w) =>
+                w.isNotEmpty ? '${w[0].toUpperCase()}${w.substring(1)}' : '')
             .join(' ');
         return clean.isEmpty ? 'Related Document' : 'Related by $clean';
     }
   }
 
   factory RelatedImage.fromJson(Map<String, dynamic> json, String baseUrl) {
-    final url = (json['image_url'] as String?) ?? '/uploads/${json['image_name'] ?? ''}';
+    final url = (json['image_url'] as String?) ??
+        '/uploads/${json['image_name'] ?? ''}';
     return RelatedImage(
       imageId: (json['image_id'] as num?)?.toInt() ?? 0,
       imageName: (json['image_name'] as String?) ?? '',
@@ -252,7 +263,8 @@ class RelationshipResponse {
     required this.relationships,
   });
 
-  factory RelationshipResponse.fromJson(Map<String, dynamic> json, String baseUrl) {
+  factory RelationshipResponse.fromJson(
+      Map<String, dynamic> json, String baseUrl) {
     final rawRels = (json['relationships'] as List<dynamic>?) ?? [];
     return RelationshipResponse(
       imageId: (json['image_id'] as num?)?.toInt() ?? 0,
@@ -264,4 +276,3 @@ class RelationshipResponse {
     );
   }
 }
-

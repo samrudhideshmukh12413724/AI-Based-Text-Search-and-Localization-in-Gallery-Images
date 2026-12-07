@@ -193,9 +193,10 @@ def get_semantic_highlights(
     ]
 
     if not scored_candidates:
-        # Fallback: if no phrase meets threshold >= 0.38, check top candidate >= 0.32
+        # Only fall back if a phrase is genuinely related (>= 0.48 cosine similarity);
+        # lower scores cause unrelated text (e.g., "pairing unsuccessful") to light up.
         top_candidates = sorted(zip(candidates, scores), key=lambda x: x[1], reverse=True)
-        if top_candidates and top_candidates[0][1] >= 0.32:
+        if top_candidates and top_candidates[0][1] >= 0.48:
             scored_candidates = [(top_candidates[0][0], float(top_candidates[0][1]))]
 
     return _filter_and_subsume_phrases(scored_candidates, max_terms=max_terms)

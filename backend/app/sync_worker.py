@@ -186,7 +186,7 @@ class SyncWorkerManager:
         dest_path = job.dest_path
         if not dest_path.exists():
             print(f"[SyncWorker] Destination file {dest_path} not found on disk, skipping.")
-            return
+            raise FileNotFoundError(f"Indexed image is missing: {dest_path}")
 
         # 1. Duplicate & Near-Duplicate Detection (Phase 4 Step 5 - Isolated to Tenant)
         dupe_res = check_duplicate(dest_path, exclude_image_id=job.image_id, user_id=job.user_id)

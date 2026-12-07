@@ -25,6 +25,7 @@ void main() {
       'doculens_auth_jwt': 'valid.test.jwt',
     });
     await ApiService.resetStateForTesting();
+    ApiService.allowCustomUrlForTesting = true;
     await ApiService.init();
   });
 
@@ -33,7 +34,9 @@ void main() {
     await ApiService.resetStateForTesting();
   });
 
-  testWidgets('Phase 2D.1 — CameraScanScreen parses top-level /upload JSON into DocumentDetailScreen', (tester) async {
+  testWidgets(
+      'Phase 2D.1 — CameraScanScreen parses top-level /upload JSON into DocumentDetailScreen',
+      (tester) async {
     ApiService.testHttpClient = MockClient((req) async {
       if (req.url.path == '/upload') {
         return http.Response(
@@ -47,13 +50,22 @@ void main() {
             'image_height': 480,
             'file_format': 'jpeg',
             'primary_date': '2026-10-14',
-            'entities': {'ids': [{'type': 'ID', 'value': '012'}]},
+            'entities': {
+              'ids': [
+                {'type': 'ID', 'value': '012'}
+              ]
+            },
             'visual_objects': [
               {
                 'label': 'OCR Text: Examination',
                 'type': 'text_highlight',
                 'bbox': {'x': 17, 'y': 13, 'width': 120, 'height': 40},
-                'normalized_bbox': {'x': 0.0227, 'y': 0.0271, 'width': 0.16, 'height': 0.0833},
+                'normalized_bbox': {
+                  'x': 0.0227,
+                  'y': 0.0271,
+                  'width': 0.16,
+                  'height': 0.0833
+                },
               },
             ],
           }),
@@ -95,7 +107,9 @@ void main() {
     expect(detail.visualObjects.length, 1);
   });
 
-  testWidgets('Phase 2D.1 — CameraScanScreen redirects to AuthScreen on HTTP 401 upload', (tester) async {
+  testWidgets(
+      'Phase 2D.1 — CameraScanScreen redirects to AuthScreen on HTTP 401 upload',
+      (tester) async {
     ApiService.testHttpClient = MockClient((req) async {
       if (req.url.path == '/upload') {
         return http.Response(jsonEncode({'detail': 'Invalid token'}), 401);
@@ -126,7 +140,9 @@ void main() {
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
   );
 
-  testWidgets('Phase 2D.1 — GalleryImportScreen reports upload failure cleanly instead of fake success', (tester) async {
+  testWidgets(
+      'Phase 2D.1 — GalleryImportScreen reports upload failure cleanly instead of fake success',
+      (tester) async {
     ApiService.testHttpClient = MockClient((req) async {
       if (req.url.path == '/upload') {
         return http.Response(
@@ -167,7 +183,9 @@ void main() {
     expect(find.textContaining('Imported 0 documents'), findsNothing);
   });
 
-  testWidgets('Phase 2D.1 — GalleryImportScreen reports queued count on real upload success', (tester) async {
+  testWidgets(
+      'Phase 2D.1 — GalleryImportScreen reports queued count on real upload success',
+      (tester) async {
     int uploaded = 0;
     ApiService.testHttpClient = MockClient((req) async {
       if (req.url.path == '/upload') {

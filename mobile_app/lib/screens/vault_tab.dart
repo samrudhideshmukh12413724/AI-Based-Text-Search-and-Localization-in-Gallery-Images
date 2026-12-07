@@ -63,14 +63,18 @@ class _VaultTabState extends State<VaultTab> {
           _documents = list;
           _isConnectionError = false;
           _loading = false;
-          final validIds = list.map((d) => (d['id'] as num?)?.toInt()).whereType<int>().toSet();
+          final validIds = list
+              .map((d) => (d['id'] as num?)?.toInt())
+              .whereType<int>()
+              .toSet();
           _selectedIds.removeWhere((id) => !validIds.contains(id));
         });
       }
     } on AuthExpiredException catch (e) {
       if (mounted) {
         Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute(builder: (_) => AuthScreen(initialNotice: e.message)),
+          MaterialPageRoute(
+              builder: (_) => AuthScreen(initialNotice: e.message)),
           (route) => false,
         );
       }
@@ -111,14 +115,17 @@ class _VaultTabState extends State<VaultTab> {
     } on AuthExpiredException catch (e) {
       if (mounted) {
         Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute(builder: (_) => AuthScreen(initialNotice: e.message)),
+          MaterialPageRoute(
+              builder: (_) => AuthScreen(initialNotice: e.message)),
           (route) => false,
         );
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(ApiService.cleanErrorMessage(e)), backgroundColor: AppTheme.error),
+          SnackBar(
+              content: Text(ApiService.cleanErrorMessage(e)),
+              backgroundColor: AppTheme.error),
         );
       }
     } finally {
@@ -134,7 +141,9 @@ class _VaultTabState extends State<VaultTab> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(ApiService.cleanErrorMessage(e)), backgroundColor: AppTheme.error),
+          SnackBar(
+              content: Text(ApiService.cleanErrorMessage(e)),
+              backgroundColor: AppTheme.error),
         );
       }
     }
@@ -144,11 +153,14 @@ class _VaultTabState extends State<VaultTab> {
     final pdf = _exportedMultiPdf;
     if (pdf == null) return;
     try {
-      await PdfExportService.sharePdf(pdf.filePath, title: 'Share ${pdf.fileName}');
+      await PdfExportService.sharePdf(pdf.filePath,
+          title: 'Share ${pdf.fileName}');
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(ApiService.cleanErrorMessage(e)), backgroundColor: AppTheme.error),
+          SnackBar(
+              content: Text(ApiService.cleanErrorMessage(e)),
+              backgroundColor: AppTheme.error),
         );
       }
     }
@@ -167,11 +179,23 @@ class _VaultTabState extends State<VaultTab> {
 
       // Category filter
       if (_activeCategory == 'Receipts & Bills') {
-        return name.contains('receipt') || name.contains('bill') || name.contains('invoice') || text.contains('total') || text.contains('amount');
+        return name.contains('receipt') ||
+            name.contains('bill') ||
+            name.contains('invoice') ||
+            text.contains('total') ||
+            text.contains('amount');
       } else if (_activeCategory == 'Identity Cards') {
-        return name.contains('pan') || name.contains('aadhaar') || name.contains('id') || name.contains('card') || name.contains('pass');
+        return name.contains('pan') ||
+            name.contains('aadhaar') ||
+            name.contains('id') ||
+            name.contains('card') ||
+            name.contains('pass');
       } else if (_activeCategory == 'Academic') {
-        return name.contains('cert') || name.contains('marksheet') || name.contains('college') || name.contains('exam') || name.contains('admission');
+        return name.contains('cert') ||
+            name.contains('marksheet') ||
+            name.contains('college') ||
+            name.contains('exam') ||
+            name.contains('admission');
       } else if (_activeCategory == 'Notes') {
         return name.contains('note') || name.contains('doc') || text.isNotEmpty;
       }
@@ -184,7 +208,8 @@ class _VaultTabState extends State<VaultTab> {
     return Scaffold(
       backgroundColor: AppTheme.background,
       appBar: AppBar(
-        title: const Text('Document Vault', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18)),
+        title: const Text('Document Vault',
+            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18)),
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh_rounded),
@@ -195,9 +220,11 @@ class _VaultTabState extends State<VaultTab> {
             icon: const Icon(Icons.camera_alt_outlined),
             tooltip: 'Scan document',
             onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const CameraScanScreen()),
-              ).then((_) => _loadVault());
+              Navigator.of(context)
+                  .push(
+                    MaterialPageRoute(builder: (_) => const CameraScanScreen()),
+                  )
+                  .then((_) => _loadVault());
             },
           ),
         ],
@@ -213,7 +240,8 @@ class _VaultTabState extends State<VaultTab> {
                 onChanged: (_) => setState(() {}),
                 decoration: InputDecoration(
                   hintText: 'Filter files in vault...',
-                  prefixIcon: const Icon(Icons.filter_list_rounded, size: 20, color: AppTheme.textMuted),
+                  prefixIcon: const Icon(Icons.filter_list_rounded,
+                      size: 20, color: AppTheme.textMuted),
                   suffixIcon: _filterController.text.isNotEmpty
                       ? IconButton(
                           icon: const Icon(Icons.clear, size: 18),
@@ -224,7 +252,8 @@ class _VaultTabState extends State<VaultTab> {
                         )
                       : null,
                   fillColor: Colors.white,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
                 ),
               ),
             ),
@@ -241,18 +270,25 @@ class _VaultTabState extends State<VaultTab> {
                     child: GestureDetector(
                       onTap: () => setState(() => _activeCategory = cat),
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 6),
                         decoration: BoxDecoration(
                           color: isSelected ? AppTheme.primary : Colors.white,
                           borderRadius: BorderRadius.circular(20),
-                          border: Border.all(color: isSelected ? AppTheme.primary : AppTheme.border),
+                          border: Border.all(
+                              color: isSelected
+                                  ? AppTheme.primary
+                                  : AppTheme.border),
                         ),
                         child: Text(
                           cat,
                           style: TextStyle(
                             fontSize: 12,
-                            fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                            color: isSelected ? Colors.white : AppTheme.textSecondary,
+                            fontWeight:
+                                isSelected ? FontWeight.bold : FontWeight.w500,
+                            color: isSelected
+                                ? Colors.white
+                                : AppTheme.textSecondary,
                           ),
                         ),
                       ),
@@ -270,15 +306,25 @@ class _VaultTabState extends State<VaultTab> {
                 children: [
                   Text(
                     '${_filteredDocuments.length} Documents',
-                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: AppTheme.textSecondary),
+                    style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.bold,
+                        color: AppTheme.textSecondary),
                   ),
                   const Spacer(),
                   if (_selectionMode && _selectedIds.isNotEmpty)
                     TextButton.icon(
-                      onPressed: _exportingMultiPdf ? null : _exportSelectedMultiPdf,
+                      onPressed:
+                          _exportingMultiPdf ? null : _exportSelectedMultiPdf,
                       icon: const Icon(Icons.picture_as_pdf_outlined, size: 15),
-                      label: Text(_exportingMultiPdf ? 'Compiling...' : 'Export ${_selectedIds.length} PDF', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
-                      style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                      label: Text(
+                          _exportingMultiPdf
+                              ? 'Compiling...'
+                              : 'Export ${_selectedIds.length} PDF',
+                          style: const TextStyle(
+                              fontSize: 11.5, fontWeight: FontWeight.bold)),
+                      style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact),
                     ),
                   if (_filteredDocuments.isNotEmpty)
                     TextButton(
@@ -288,13 +334,16 @@ class _VaultTabState extends State<VaultTab> {
                           if (!_selectionMode) _selectedIds.clear();
                         });
                       },
-                      style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
-                      child: Text(_selectionMode ? 'Cancel' : 'Multi PDF', style: const TextStyle(fontSize: 11.5)),
+                      style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact),
+                      child: Text(_selectionMode ? 'Cancel' : 'Multi PDF',
+                          style: const TextStyle(fontSize: 11.5)),
                     ),
                   if (!_selectionMode)
                     Text(
                       ApiService.vaultDisplayLabel,
-                      style: const TextStyle(fontSize: 11.5, color: AppTheme.textMuted),
+                      style: const TextStyle(
+                          fontSize: 11.5, color: AppTheme.textMuted),
                     ),
                 ],
               ),
@@ -315,167 +364,215 @@ class _VaultTabState extends State<VaultTab> {
             // Grid of Documents
             Expanded(
               child: _loading
-                  ? const Center(child: CircularProgressIndicator(color: AppTheme.primary))
+                  ? const Center(
+                      child: CircularProgressIndicator(color: AppTheme.primary))
                   : _isConnectionError
                       ? ConnectionErrorView(
                           customMessage: _errorMessage,
                           onRetry: _loadVault,
                         )
                       : _filteredDocuments.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(Icons.folder_open_rounded, size: 52, color: AppTheme.textMuted),
-                              const SizedBox(height: 12),
-                              const Text('No documents found in vault', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                              const SizedBox(height: 6),
-                              ElevatedButton.icon(
-                                onPressed: () {
-                                  Navigator.of(context).push(
-                                    MaterialPageRoute(builder: (_) => const GalleryImportScreen()),
-                                  ).then((_) => _loadVault());
-                                },
-                                icon: const Icon(Icons.upload_file_rounded, size: 18),
-                                label: const Text('Import Documents'),
+                          ? Center(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.folder_open_rounded,
+                                      size: 52, color: AppTheme.textMuted),
+                                  const SizedBox(height: 12),
+                                  const Text('No documents found in vault',
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 15)),
+                                  const SizedBox(height: 6),
+                                  ElevatedButton.icon(
+                                    onPressed: () {
+                                      Navigator.of(context)
+                                          .push(
+                                            MaterialPageRoute(
+                                                builder: (_) =>
+                                                    const GalleryImportScreen()),
+                                          )
+                                          .then((_) => _loadVault());
+                                    },
+                                    icon: const Icon(Icons.upload_file_rounded,
+                                        size: 18),
+                                    label: const Text('Import Documents'),
+                                  ),
+                                ],
                               ),
-                            ],
-                          ),
-                        )
-                      : GridView.builder(
-                          padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
-                          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: 2,
-                            crossAxisSpacing: 12,
-                            mainAxisSpacing: 12,
-                            childAspectRatio: 0.88,
-                          ),
-                          itemCount: _filteredDocuments.length,
-                          itemBuilder: (context, index) {
-                            final doc = _filteredDocuments[index];
-                            final docId = (doc['id'] as num?)?.toInt();
-                            final isSelected = docId != null && _selectedIds.contains(docId);
-                            final name = doc['image_name'] as String? ?? 'document_${index + 1}.jpg';
-                            final rawUrl = doc['image_url'] as String? ?? '';
-                            final fullUrl = rawUrl.startsWith('http') ? rawUrl : '${ApiService.baseUrl}$rawUrl';
-                            final text = doc['extracted_text'] as String? ?? '';
-                            final isPdf = name.toLowerCase().endsWith('.pdf');
-                            final bytes = (doc['file_size_bytes'] as num?)?.toInt() ?? 0;
-                            final sizeLabel = bytes > 0
-                                ? (bytes < 1024 * 1024
-                                    ? '${(bytes / 1024).toStringAsFixed(0)} KB'
-                                    : '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB')
-                                : 'Synced';
-                            final dateVal = (doc['primary_date'] as String?) ?? '';
-                            final entities = doc['entities'] as Map<String, dynamic>?;
-                            final imgW = (doc['image_width'] as num?)?.toInt();
-                            final imgH = (doc['image_height'] as num?)?.toInt();
-                            final rawVis = (doc['visual_objects'] as List<dynamic>?) ?? const [];
-                            final visObjs = rawVis
-                                .whereType<Map<String, dynamic>>()
-                                .map(VisualObject.fromJson)
-                                .toList();
+                            )
+                          : GridView.builder(
+                              padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
+                              gridDelegate:
+                                  const SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: 2,
+                                crossAxisSpacing: 12,
+                                mainAxisSpacing: 12,
+                                childAspectRatio: 0.88,
+                              ),
+                              itemCount: _filteredDocuments.length,
+                              itemBuilder: (context, index) {
+                                final doc = _filteredDocuments[index];
+                                final docId = (doc['id'] as num?)?.toInt();
+                                final isSelected = docId != null &&
+                                    _selectedIds.contains(docId);
+                                final name = doc['image_name'] as String? ??
+                                    'document_${index + 1}.jpg';
+                                final rawUrl =
+                                    doc['image_url'] as String? ?? '';
+                                final fullUrl = rawUrl.startsWith('http')
+                                    ? rawUrl
+                                    : '${ApiService.baseUrl}$rawUrl';
+                                final text =
+                                    doc['extracted_text'] as String? ?? '';
+                                final isPdf =
+                                    name.toLowerCase().endsWith('.pdf');
+                                final bytes =
+                                    (doc['file_size_bytes'] as num?)?.toInt() ??
+                                        0;
+                                final sizeLabel = bytes > 0
+                                    ? (bytes < 1024 * 1024
+                                        ? '${(bytes / 1024).toStringAsFixed(0)} KB'
+                                        : '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB')
+                                    : 'Synced';
+                                final dateVal =
+                                    (doc['primary_date'] as String?) ?? '';
+                                final entities =
+                                    doc['entities'] as Map<String, dynamic>?;
+                                final imgW =
+                                    (doc['image_width'] as num?)?.toInt();
+                                final imgH =
+                                    (doc['image_height'] as num?)?.toInt();
+                                final rawVis =
+                                    (doc['visual_objects'] as List<dynamic>?) ??
+                                        const [];
+                                final visObjs = rawVis
+                                    .whereType<Map<String, dynamic>>()
+                                    .map(VisualObject.fromJson)
+                                    .toList();
 
-                            return InkWell(
-                              onTap: () {
-                                if (_selectionMode && docId != null) {
-                                  setState(() {
-                                    if (isSelected) {
-                                      _selectedIds.remove(docId);
-                                    } else {
-                                      _selectedIds.add(docId);
+                                return InkWell(
+                                  onTap: () {
+                                    if (_selectionMode && docId != null) {
+                                      setState(() {
+                                        if (isSelected) {
+                                          _selectedIds.remove(docId);
+                                        } else {
+                                          _selectedIds.add(docId);
+                                        }
+                                      });
+                                      return;
                                     }
-                                  });
-                                  return;
-                                }
-                                Navigator.of(context).push(
-                                  MaterialPageRoute(
-                                    builder: (_) => DocumentDetailScreen(
-                                      imageId: docId,
-                                      title: name,
-                                      imageUrl: fullUrl,
-                                      extractedText: text,
-                                      qrPayload: doc['qr_payload'] as String?,
-                                      visualObjects: visObjs,
-                                      entities: entities,
-                                      fileType: isPdf ? 'PDF' : 'IMAGE',
-                                      fileSize: sizeLabel,
-                                      date: dateVal.isNotEmpty ? dateVal : 'Indexed',
-                                      imageWidth: imgW,
-                                      imageHeight: imgH,
-                                      onDeleted: _loadVault,
+                                    Navigator.of(context).push(
+                                      MaterialPageRoute(
+                                        builder: (_) => DocumentDetailScreen(
+                                          imageId: docId,
+                                          title: name,
+                                          imageUrl: fullUrl,
+                                          extractedText: text,
+                                          qrPayload:
+                                              doc['qr_payload'] as String?,
+                                          indexingStatus:
+                                              doc['indexing_status'] as String?,
+                                          visualObjects: visObjs,
+                                          entities: entities,
+                                          fileType: isPdf ? 'PDF' : 'IMAGE',
+                                          fileSize: sizeLabel,
+                                          date: dateVal.isNotEmpty
+                                              ? dateVal
+                                              : 'Indexed',
+                                          imageWidth: imgW,
+                                          imageHeight: imgH,
+                                          onDeleted: _loadVault,
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                  borderRadius: BorderRadius.circular(16),
+                                  child: Container(
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      borderRadius: BorderRadius.circular(16),
+                                      border: Border.all(
+                                        color: isSelected
+                                            ? AppTheme.primary
+                                            : AppTheme.border,
+                                        width: isSelected ? 2 : 1,
+                                      ),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: Colors.black
+                                              .withValues(alpha: 0.02),
+                                          blurRadius: 6,
+                                          offset: const Offset(0, 2),
+                                        ),
+                                      ],
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        // Thumbnail preview
+                                        Expanded(
+                                          child: ClipRRect(
+                                            borderRadius:
+                                                const BorderRadius.vertical(
+                                                    top: Radius.circular(15)),
+                                            child: Container(
+                                              color: const Color(0xFFF1F5F9),
+                                              width: double.infinity,
+                                              child: fullUrl.isNotEmpty &&
+                                                      !isPdf
+                                                  ? Image.network(
+                                                      fullUrl,
+                                                      headers: ApiService
+                                                          .authHeaders,
+                                                      fit: BoxFit.cover,
+                                                      errorBuilder:
+                                                          (_, __, ___) =>
+                                                              _buildPlaceholder(
+                                                                  isPdf),
+                                                    )
+                                                  : _buildPlaceholder(isPdf),
+                                            ),
+                                          ),
+                                        ),
+                                        // Info
+                                        Padding(
+                                          padding: const EdgeInsets.all(10),
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                name,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontWeight: FontWeight.w700,
+                                                  fontSize: 13,
+                                                  color: AppTheme.textPrimary,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                isPdf
+                                                    ? 'PDF Document'
+                                                    : 'Scanned Image',
+                                                style: const TextStyle(
+                                                    fontSize: 11,
+                                                    color:
+                                                        AppTheme.textSecondary),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
                                 );
                               },
-                              borderRadius: BorderRadius.circular(16),
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  color: Colors.white,
-                                  borderRadius: BorderRadius.circular(16),
-                                  border: Border.all(
-                                    color: isSelected ? AppTheme.primary : AppTheme.border,
-                                    width: isSelected ? 2 : 1,
-                                  ),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(alpha: 0.02),
-                                      blurRadius: 6,
-                                      offset: const Offset(0, 2),
-                                    ),
-                                  ],
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    // Thumbnail preview
-                                    Expanded(
-                                      child: ClipRRect(
-                                        borderRadius: const BorderRadius.vertical(top: Radius.circular(15)),
-                                        child: Container(
-                                          color: const Color(0xFFF1F5F9),
-                                          width: double.infinity,
-                                          child: fullUrl.isNotEmpty && !isPdf
-                                              ? Image.network(
-                                                  fullUrl,
-                                                  headers: ApiService.authHeaders,
-                                                  fit: BoxFit.cover,
-                                                  errorBuilder: (_, __, ___) => _buildPlaceholder(isPdf),
-                                                )
-                                              : _buildPlaceholder(isPdf),
-                                        ),
-                                      ),
-                                    ),
-                                    // Info
-                                    Padding(
-                                      padding: const EdgeInsets.all(10),
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            name,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                              fontWeight: FontWeight.w700,
-                                              fontSize: 13,
-                                              color: AppTheme.textPrimary,
-                                            ),
-                                          ),
-                                          const SizedBox(height: 2),
-                                          Text(
-                                            isPdf ? 'PDF Document' : 'Scanned Image',
-                                            style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            );
-                          },
-                        ),
+                            ),
             ),
           ],
         ),
@@ -486,7 +583,9 @@ class _VaultTabState extends State<VaultTab> {
   Widget _buildPlaceholder(bool isPdf) {
     return Center(
       child: Icon(
-        isPdf ? Icons.picture_as_pdf_outlined : Icons.insert_drive_file_outlined,
+        isPdf
+            ? Icons.picture_as_pdf_outlined
+            : Icons.insert_drive_file_outlined,
         color: isPdf ? const Color(0xFFDC2626) : AppTheme.primary,
         size: 34,
       ),

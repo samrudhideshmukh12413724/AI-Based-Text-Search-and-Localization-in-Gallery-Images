@@ -20,6 +20,9 @@ from app import database
 
 # Load environment variables from .env file
 def _load_env():
+    if os.getenv("DOCULENS_SKIP_DOTENV") == "1":
+        return
+
     env_file = Path(__file__).resolve().parent.parent / ".env"
     if env_file.is_file():
         with open(env_file, "r") as f:

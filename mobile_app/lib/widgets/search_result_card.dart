@@ -19,7 +19,8 @@ class SearchResultCard extends StatelessWidget {
     if (terms.isEmpty || text.isEmpty) {
       return TextSpan(
         text: text,
-        style: const TextStyle(fontSize: 12.5, color: AppTheme.textSecondary, height: 1.35),
+        style: const TextStyle(
+            fontSize: 12.5, color: AppTheme.textSecondary, height: 1.35),
       );
     }
 
@@ -42,7 +43,8 @@ class SearchResultCard extends StatelessWidget {
     if (matches.isEmpty) {
       return TextSpan(
         text: text,
-        style: const TextStyle(fontSize: 12.5, color: AppTheme.textSecondary, height: 1.35),
+        style: const TextStyle(
+            fontSize: 12.5, color: AppTheme.textSecondary, height: 1.35),
       );
     }
 
@@ -53,7 +55,8 @@ class SearchResultCard extends StatelessWidget {
     for (int i = 1; i < matches.length; i++) {
       final next = matches[i];
       if (next.start <= current.end) {
-        current = _MatchRange(current.start, next.end > current.end ? next.end : current.end);
+        current = _MatchRange(
+            current.start, next.end > current.end ? next.end : current.end);
       } else {
         merged.add(current);
         current = next;
@@ -65,7 +68,8 @@ class SearchResultCard extends StatelessWidget {
       if (m.start > currentIndex) {
         spans.add(TextSpan(
           text: text.substring(currentIndex, m.start),
-          style: const TextStyle(fontSize: 12.5, color: AppTheme.textSecondary, height: 1.35),
+          style: const TextStyle(
+              fontSize: 12.5, color: AppTheme.textSecondary, height: 1.35),
         ));
       }
       spans.add(TextSpan(
@@ -83,7 +87,8 @@ class SearchResultCard extends StatelessWidget {
     if (currentIndex < text.length) {
       spans.add(TextSpan(
         text: text.substring(currentIndex),
-        style: const TextStyle(fontSize: 12.5, color: AppTheme.textSecondary, height: 1.35),
+        style: const TextStyle(
+            fontSize: 12.5, color: AppTheme.textSecondary, height: 1.35),
       ));
     }
 
@@ -122,9 +127,13 @@ class SearchResultCard extends StatelessWidget {
     if (snippet.length > 120) {
       snippet = '${snippet.substring(0, 117)}...';
     }
-    final scorePct = result.similarityScore != null
-        ? '${(result.similarityScore! * 100).clamp(0, 100).round()}%'
-        : null;
+    final scoreLabel = result.searchType == 'visual'
+        ? result.visualSimilarity == null
+            ? null
+            : 'CLIP ${result.visualSimilarity!.toStringAsFixed(2)}'
+        : result.similarityScore != null
+            ? '${(result.similarityScore! * 100).clamp(0, 100).round()}%'
+            : null;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -162,7 +171,8 @@ class SearchResultCard extends StatelessWidget {
                             result.imageUrl,
                             headers: ApiService.authHeaders,
                             fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) => _buildThumbPlaceholder(isPdf),
+                            errorBuilder: (_, __, ___) =>
+                                _buildThumbPlaceholder(isPdf),
                           )
                         : _buildThumbPlaceholder(isPdf),
                   ),
@@ -194,21 +204,27 @@ class SearchResultCard extends StatelessWidget {
                               color: AppTheme.textSecondary,
                             ),
                           ),
-                          const Text(' • ', style: TextStyle(color: AppTheme.textMuted, fontSize: 11)),
+                          const Text(' • ',
+                              style: TextStyle(
+                                  color: AppTheme.textMuted, fontSize: 11)),
                           Text(
                             result.searchType?.toUpperCase() ?? 'DOCUMENT',
-                            style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary),
+                            style: const TextStyle(
+                                fontSize: 11, color: AppTheme.textSecondary),
                           ),
-                          if (scorePct != null) ...[
-                            const Text(' • ', style: TextStyle(color: AppTheme.textMuted, fontSize: 11)),
+                          if (scoreLabel != null) ...[
+                            const Text(' • ',
+                                style: TextStyle(
+                                    color: AppTheme.textMuted, fontSize: 11)),
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 1),
                               decoration: BoxDecoration(
                                 color: AppTheme.primary.withValues(alpha: 0.1),
                                 borderRadius: BorderRadius.circular(6),
                               ),
                               child: Text(
-                                scorePct,
+                                scoreLabel,
                                 style: const TextStyle(
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.w700,
@@ -250,7 +266,9 @@ class SearchResultCard extends StatelessWidget {
   Widget _buildThumbPlaceholder(bool isPdf) {
     return Center(
       child: Icon(
-        isPdf ? Icons.picture_as_pdf_outlined : Icons.insert_drive_file_outlined,
+        isPdf
+            ? Icons.picture_as_pdf_outlined
+            : Icons.insert_drive_file_outlined,
         color: isPdf ? const Color(0xFFDC2626) : AppTheme.primary,
         size: 26,
       ),

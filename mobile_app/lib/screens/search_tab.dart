@@ -25,7 +25,8 @@ class _SearchTabState extends State<SearchTab> {
   String? _errorMessage;
   bool _isConnectionError = false;
   bool _isServerError = false;
-  String _activeFilter = 'All Files'; // 'All Files', 'Text', 'Images', 'QR & Barcode'
+  String _activeFilter =
+      'All Files'; // 'All Files', 'Text', 'Images', 'QR & Barcode'
 
   @override
   void initState() {
@@ -61,19 +62,26 @@ class _SearchTabState extends State<SearchTab> {
     try {
       final res = _activeFilter == 'Visual AI'
           ? await _api.searchVisualRegions(cleanQuery)
-          : await _api.search(cleanQuery);
+          : _activeFilter == 'QR & Barcode'
+              ? await _api.searchQrPayloads(cleanQuery)
+              : await _api.search(cleanQuery);
       if (mounted) {
         setState(() {
           _allResults = res.results;
           if (_allResults.isEmpty) {
-            _errorMessage = res.message.isNotEmpty ? res.message : 'No matching documents found.';
+            _errorMessage = _activeFilter == 'Visual AI'
+                ? 'No indexed visual region matched. If this image was just added, wait for indexing to finish and retry.'
+                : res.message.isNotEmpty
+                    ? res.message
+                    : 'No matching documents found.';
           }
         });
       }
     } on AuthExpiredException catch (e) {
       if (mounted) {
         Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute(builder: (_) => AuthScreen(initialNotice: e.message)),
+          MaterialPageRoute(
+              builder: (_) => AuthScreen(initialNotice: e.message)),
           (route) => false,
         );
       }
@@ -108,13 +116,24 @@ class _SearchTabState extends State<SearchTab> {
       return _allResults.where((r) => r.matchedText.isNotEmpty).toList();
     }
     if (_activeFilter == 'Images') {
-      return _allResults.where((r) => !r.imageName.toLowerCase().endsWith('.pdf')).toList();
+      return _allResults
+          .where((r) => !r.imageName.toLowerCase().endsWith('.pdf'))
+          .toList();
     }
     if (_activeFilter == 'QR & Barcode') {
-      return _allResults.where((r) => r.qrPayload.isNotEmpty || r.visualObjects.any((v) => v.type == 'qr_code')).toList();
+      return _allResults
+          .where((r) =>
+              r.qrPayload.isNotEmpty ||
+              r.visualObjects.any((v) => v.type == 'qr_code'))
+          .toList();
     }
     if (_activeFilter == 'Visual AI') {
-      return _allResults.where((r) => r.searchType == 'visual' || r.searchType == 'multimodal' || r.hasVisualObjects).toList();
+      return _allResults
+          .where((r) =>
+              r.searchType == 'visual' ||
+              r.searchType == 'multimodal' ||
+              r.hasVisualObjects)
+          .toList();
     }
     return _allResults;
   }
@@ -137,6 +156,7 @@ class _SearchTabState extends State<SearchTab> {
           imageUrl: result.imageUrl,
           extractedText: result.matchedText,
           qrPayload: result.qrPayload,
+          indexingStatus: result.indexingStatus,
           visualObjects: result.visualObjects,
           entities: result.entities,
           fileType: isPdf ? 'PDF DOCUMENT' : 'IMAGE',
@@ -174,16 +194,21 @@ class _SearchTabState extends State<SearchTab> {
                       Expanded(
                         child: TextField(
                           controller: _searchController,
-                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: AppTheme.textPrimary),
+                          style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: AppTheme.textPrimary),
                           textInputAction: TextInputAction.search,
                           onChanged: (_) => setState(() {}),
                           onSubmitted: (q) => _performSearch(q),
                           decoration: InputDecoration(
                             hintText: 'Search text, documents, or QR...',
-                            prefixIcon: const Icon(Icons.search_rounded, size: 22, color: AppTheme.primary),
+                            prefixIcon: const Icon(Icons.search_rounded,
+                                size: 22, color: AppTheme.primary),
                             suffixIcon: _searchController.text.isNotEmpty
                                 ? IconButton(
-                                    icon: const Icon(Icons.close_rounded, size: 18),
+                                    icon: const Icon(Icons.close_rounded,
+                                        size: 18),
                                     onPressed: () {
                                       _searchController.clear();
                                       setState(() {
@@ -196,14 +221,17 @@ class _SearchTabState extends State<SearchTab> {
                                   )
                                 : null,
                             fillColor: const Color(0xFFF8FAFC),
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                            contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 14, vertical: 12),
                             border: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(14),
-                              borderSide: const BorderSide(color: AppTheme.border),
+                              borderSide:
+                                  const BorderSide(color: AppTheme.border),
                             ),
                             enabledBorder: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(14),
-                              borderSide: const BorderSide(color: AppTheme.border),
+                              borderSide:
+                                  const BorderSide(color: AppTheme.border),
                             ),
                           ),
                         ),
@@ -216,8 +244,10 @@ class _SearchTabState extends State<SearchTab> {
                           borderRadius: BorderRadius.circular(14),
                         ),
                         child: IconButton(
-                          icon: const Icon(Icons.search_rounded, color: Colors.white, size: 22),
-                          onPressed: () => _performSearch(_searchController.text),
+                          icon: const Icon(Icons.search_rounded,
+                              color: Colors.white, size: 22),
+                          onPressed: () =>
+                              _performSearch(_searchController.text),
                         ),
                       ),
                     ],
@@ -250,7 +280,9 @@ class _SearchTabState extends State<SearchTab> {
                         children: [
                           CircularProgressIndicator(color: AppTheme.primary),
                           SizedBox(height: 14),
-                          Text('Scanning multi-modal index...', style: TextStyle(color: AppTheme.textSecondary, fontSize: 13)),
+                          Text('Scanning multi-modal index...',
+                              style: TextStyle(
+                                  color: AppTheme.textSecondary, fontSize: 13)),
                         ],
                       ),
                     )
@@ -282,14 +314,19 @@ class _SearchTabState extends State<SearchTab> {
                                     ),
                                     const SizedBox(height: 6),
                                     Text(
-                                      _errorMessage ?? 'Search failed on the server.',
+                                      _errorMessage ??
+                                          'Search failed on the server.',
                                       textAlign: TextAlign.center,
-                                      style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary),
+                                      style: const TextStyle(
+                                          fontSize: 13,
+                                          color: AppTheme.textSecondary),
                                     ),
                                     const SizedBox(height: 16),
                                     ElevatedButton.icon(
-                                      onPressed: () => _performSearch(_searchController.text),
-                                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                                      onPressed: () => _performSearch(
+                                          _searchController.text),
+                                      icon: const Icon(Icons.refresh_rounded,
+                                          size: 18),
                                       label: const Text('Retry'),
                                     ),
                                   ],
@@ -297,49 +334,59 @@ class _SearchTabState extends State<SearchTab> {
                               ),
                             )
                           : _filteredResults.isNotEmpty
-                          ? ListView.builder(
-                              padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
-                              itemCount: _filteredResults.length,
-                              itemBuilder: (context, index) {
-                                final item = _filteredResults[index];
-                                return SearchResultCard(
-                                  result: item,
-                                  searchQuery: _searchController.text.trim(),
-                                  onTap: () => _openDetail(item),
-                                );
-                              },
-                            )
-                          : Center(
-                              child: Padding(
-                                padding: const EdgeInsets.all(32),
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.search_off_rounded,
-                                      size: 56,
-                                      color: AppTheme.textMuted.withValues(alpha: 0.6),
+                              ? ListView.builder(
+                                  padding:
+                                      const EdgeInsets.fromLTRB(16, 14, 16, 24),
+                                  itemCount: _filteredResults.length,
+                                  itemBuilder: (context, index) {
+                                    final item = _filteredResults[index];
+                                    return SearchResultCard(
+                                      result: item,
+                                      searchQuery:
+                                          _searchController.text.trim(),
+                                      onTap: () => _openDetail(item),
+                                    );
+                                  },
+                                )
+                              : Center(
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(32),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.search_off_rounded,
+                                          size: 56,
+                                          color: AppTheme.textMuted
+                                              .withValues(alpha: 0.6),
+                                        ),
+                                        const SizedBox(height: 16),
+                                        Text(
+                                          _errorMessage ??
+                                              'Search your documents',
+                                          textAlign: TextAlign.center,
+                                          style: const TextStyle(
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.w700,
+                                            color: AppTheme.textPrimary,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 6),
+                                        Text(
+                                          _activeFilter == 'Visual AI'
+                                              ? 'No visual match was returned. Confirm indexing finished, then retry or search All Files.'
+                                              : _activeFilter == 'QR & Barcode'
+                                                  ? 'No matching decoded QR or barcode content was found.'
+                                                  : 'Find receipts, invoices, identity cards, certificates, or text notes.',
+                                          textAlign: TextAlign.center,
+                                          style: const TextStyle(
+                                              fontSize: 13,
+                                              color: AppTheme.textSecondary),
+                                        ),
+                                      ],
                                     ),
-                                    const SizedBox(height: 16),
-                                    Text(
-                                      _errorMessage ?? 'Search your documents',
-                                      textAlign: TextAlign.center,
-                                      style: const TextStyle(
-                                        fontSize: 16,
-                                        fontWeight: FontWeight.w700,
-                                        color: AppTheme.textPrimary,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 6),
-                                    const Text(
-                                      'Find receipts, invoices, identity cards, certificates, or text notes.',
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(fontSize: 13, color: AppTheme.textSecondary),
-                                    ),
-                                  ],
+                                  ),
                                 ),
-                              ),
-                            ),
             ),
           ],
         ),
@@ -353,9 +400,12 @@ class _SearchTabState extends State<SearchTab> {
       padding: const EdgeInsets.only(right: 8),
       child: GestureDetector(
         onTap: () {
+          final shouldSearch = title == 'Visual AI' ||
+              title == 'QR & Barcode' ||
+              _activeFilter == 'QR & Barcode';
           setState(() => _activeFilter = title);
           final q = _searchController.text.trim();
-          if (title == 'Visual AI' && q.isNotEmpty) {
+          if (shouldSearch && q.isNotEmpty) {
             _performSearch(q);
           }
         },

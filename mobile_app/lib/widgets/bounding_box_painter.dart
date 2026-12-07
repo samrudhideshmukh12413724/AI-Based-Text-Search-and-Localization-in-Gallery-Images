@@ -105,6 +105,9 @@ class BoundingBoxOverlayPainter extends CustomPainter {
 
     for (final obj in visualObjects) {
       final isTextHighlight = obj.type == 'text_highlight';
+      final isVisualMatch = obj.label.startsWith('Visual Match:') ||
+          obj.data.startsWith('Visual Match:');
+      final isHighlighted = isTextHighlight || isVisualMatch;
       var rect = computePaintRect(obj, displayedRect, imageSize: imageSize);
       if (rect == null) continue;
 
@@ -118,37 +121,50 @@ class BoundingBoxOverlayPainter extends CustomPainter {
         }
       }
 
-      final currentFill = isTextHighlight ? yellowFillPaint : cyanFillPaint;
-      final currentBox = isTextHighlight ? yellowBoxPaint : cyanBoxPaint;
+      final currentFill = isHighlighted ? yellowFillPaint : cyanFillPaint;
+      final currentBox = isHighlighted ? yellowBoxPaint : cyanBoxPaint;
 
-      if (isTextHighlight) {
-        canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(2)), yellowGlowPaint);
+      if (isHighlighted) {
+        canvas.drawRRect(
+            RRect.fromRectAndRadius(rect, const Radius.circular(2)),
+            yellowGlowPaint);
       }
-      canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(2)), currentFill);
-      canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(2)), currentBox);
+      canvas.drawRRect(
+          RRect.fromRectAndRadius(rect, const Radius.circular(2)), currentFill);
+      canvas.drawRRect(
+          RRect.fromRectAndRadius(rect, const Radius.circular(2)), currentBox);
 
       final cornerLen = (rect.width * 0.25).clamp(4.0, 14.0);
 
       // Top-Left
-      canvas.drawLine(rect.topLeft, rect.topLeft + Offset(cornerLen, 0), cornerPaint);
-      canvas.drawLine(rect.topLeft, rect.topLeft + Offset(0, cornerLen), cornerPaint);
+      canvas.drawLine(
+          rect.topLeft, rect.topLeft + Offset(cornerLen, 0), cornerPaint);
+      canvas.drawLine(
+          rect.topLeft, rect.topLeft + Offset(0, cornerLen), cornerPaint);
 
       // Top-Right
-      canvas.drawLine(rect.topRight, rect.topRight + Offset(-cornerLen, 0), cornerPaint);
-      canvas.drawLine(rect.topRight, rect.topRight + Offset(0, cornerLen), cornerPaint);
+      canvas.drawLine(
+          rect.topRight, rect.topRight + Offset(-cornerLen, 0), cornerPaint);
+      canvas.drawLine(
+          rect.topRight, rect.topRight + Offset(0, cornerLen), cornerPaint);
 
       // Bottom-Left
-      canvas.drawLine(rect.bottomLeft, rect.bottomLeft + Offset(cornerLen, 0), cornerPaint);
-      canvas.drawLine(rect.bottomLeft, rect.bottomLeft + Offset(0, -cornerLen), cornerPaint);
+      canvas.drawLine(
+          rect.bottomLeft, rect.bottomLeft + Offset(cornerLen, 0), cornerPaint);
+      canvas.drawLine(rect.bottomLeft, rect.bottomLeft + Offset(0, -cornerLen),
+          cornerPaint);
 
       // Bottom-Right
-      canvas.drawLine(rect.bottomRight, rect.bottomRight + Offset(-cornerLen, 0), cornerPaint);
-      canvas.drawLine(rect.bottomRight, rect.bottomRight + Offset(0, -cornerLen), cornerPaint);
+      canvas.drawLine(rect.bottomRight,
+          rect.bottomRight + Offset(-cornerLen, 0), cornerPaint);
+      canvas.drawLine(rect.bottomRight,
+          rect.bottomRight + Offset(0, -cornerLen), cornerPaint);
     }
   }
 
   @override
   bool shouldRepaint(covariant BoundingBoxOverlayPainter oldDelegate) {
-    return oldDelegate.visualObjects != visualObjects || oldDelegate.imageSize != imageSize;
+    return oldDelegate.visualObjects != visualObjects ||
+        oldDelegate.imageSize != imageSize;
   }
 }

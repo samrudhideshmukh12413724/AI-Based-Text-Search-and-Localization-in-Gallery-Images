@@ -6,13 +6,14 @@ Supports filtering by visual presence:
    - 'signature' / 'sig': verified via signature metadata, category, and document naming
    - 'stamp' / 'seal': verified via stamp/seal metadata, category, and document naming
 2. Open-vocabulary visual types (e.g. 'laptop', 'car', 'smartphone', 'mug'):
-   - Verified via existing modular CLIP VisualRefiner region similarity (threshold >= 0.245)
+   - Verified via existing modular CLIP VisualRefiner region similarity
    - Zero additional models loaded; reuses existing singleton VisualRefiner instance
 """
 
 from typing import List, Dict, Any, Set, Optional
 
 from app import database
+from app.visual_refinement.clip_refiner import DEFAULT_VISUAL_THRESHOLD
 
 
 def _get_qr_image_ids() -> Set[int]:
@@ -126,7 +127,9 @@ def filter_by_visual_type(
         all_regs = database.get_all_visual_regions()
         if all_regs:
             q_vec = visual_refiner.encode_query(norm)
-            scored = visual_refiner.score_candidate_regions(q_vec, all_regs, threshold=0.245)
+            scored = visual_refiner.score_candidate_regions(
+                q_vec, all_regs, threshold=DEFAULT_VISUAL_THRESHOLD
+            )
             matching_ids.update(scored.keys())
     except Exception as e:
         print(f"[Visual Filter] Open-vocabulary scoring warning: {e}")

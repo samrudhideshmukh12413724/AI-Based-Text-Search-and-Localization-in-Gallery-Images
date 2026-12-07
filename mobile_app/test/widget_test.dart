@@ -10,10 +10,13 @@ import 'package:ai_image_search/main.dart';
 import 'package:ai_image_search/services/api_service.dart';
 
 void main() {
-  testWidgets('App loads DocuLens AI AuthScreen without hardcoded demo credentials', (WidgetTester tester) async {
+  testWidgets(
+      'App loads DocuLens AI AuthScreen without hardcoded demo credentials',
+      (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
     await ApiService.resetStateForTesting();
+    ApiService.allowCustomUrlForTesting = true;
     ApiService.testHttpClient = MockClient((req) async {
       if (req.url.path == '/health') {
         return http.Response(jsonEncode({'status': 'ok'}), 200);

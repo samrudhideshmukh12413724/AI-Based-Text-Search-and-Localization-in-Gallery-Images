@@ -21,6 +21,7 @@ void main() {
       'doculens_auth_jwt': 'valid.option1.jwt',
     });
     await ApiService.resetStateForTesting();
+    ApiService.allowCustomUrlForTesting = true;
     await ApiService.init();
   });
 
@@ -29,7 +30,9 @@ void main() {
     await ApiService.resetStateForTesting();
   });
 
-  testWidgets('Option 1 — DocumentDetailScreen loads Related Docs, renders QR payload, exports PDF, and deletes document', (tester) async {
+  testWidgets(
+      'Option 1 — DocumentDetailScreen loads Related Docs, renders QR payload, exports PDF, and deletes document',
+      (tester) async {
     bool deletedCalled = false;
     bool deleteHttpCalled = false;
     bool pdfHttpCalled = false;
@@ -57,7 +60,8 @@ void main() {
       }
       if (req.url.path == '/images/42/export-pdf') {
         pdfHttpCalled = true;
-        return http.Response.bytes(Uint8List.fromList('%PDF-1.4\n1 0 obj\n%%EOF'.codeUnits), 200);
+        return http.Response.bytes(
+            Uint8List.fromList('%PDF-1.4\n1 0 obj\n%%EOF'.codeUnits), 200);
       }
       if (req.method == 'DELETE' && req.url.path == '/images/42') {
         deleteHttpCalled = true;
@@ -81,7 +85,8 @@ void main() {
                         imageUrl: '',
                         extractedText: 'UNIVERSITY FEE RECEIPT APP-2026-8841',
                         qrPayload: 'upi://pay?pa=college@okicici&pn=College',
-                        testImageBuilder: (_, __) => const SizedBox(width: 200, height: 150),
+                        testImageBuilder: (_, __) =>
+                            const SizedBox(width: 200, height: 150),
                         onDeleted: () => deletedCalled = true,
                       ),
                     ),
@@ -99,7 +104,8 @@ void main() {
     await tester.pumpAndSettle();
 
     // 1. QR code payload & Related Documents fetched from real response
-    expect(find.text('upi://pay?pa=college@okicici&pn=College'), findsOneWidget);
+    expect(
+        find.text('upi://pay?pa=college@okicici&pn=College'), findsOneWidget);
     expect(find.text('hostel_slip_43.png'), findsOneWidget);
     expect(find.textContaining('Related by Application ID'), findsOneWidget);
 
@@ -121,7 +127,9 @@ void main() {
     expect(find.text('Open Detail'), findsOneWidget);
   });
 
-  testWidgets('Option 1 — VaultTab Multi-PDF selection sends selected IDs to POST /images/export-multi-pdf', (tester) async {
+  testWidgets(
+      'Option 1 — VaultTab Multi-PDF selection sends selected IDs to POST /images/export-multi-pdf',
+      (tester) async {
     tester.view.physicalSize = const Size(1080, 1920);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -156,7 +164,8 @@ void main() {
       if (req.method == 'POST' && req.url.path == '/images/export-multi-pdf') {
         final body = jsonDecode(req.body) as Map<String, dynamic>;
         exportedIds = body['image_ids'] as List<dynamic>?;
-        return http.Response.bytes(Uint8List.fromList('%PDF-1.4\nMULTIPAGE\n%%EOF'.codeUnits), 200);
+        return http.Response.bytes(
+            Uint8List.fromList('%PDF-1.4\nMULTIPAGE\n%%EOF'.codeUnits), 200);
       }
       return http.Response('Not Found', 404);
     });
@@ -177,6 +186,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(exportedIds, unorderedEquals([101, 102]));
-    expect(find.textContaining('Multi-page PDF ready (2 docs,'), findsOneWidget);
+    expect(
+        find.textContaining('Multi-page PDF ready (2 docs,'), findsOneWidget);
   });
 }
