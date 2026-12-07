@@ -4,6 +4,7 @@ Aggregates specialized pattern extractors into a unified, structured entity
 schema suitable for database persistence, metadata filtering, and semantic enrichment.
 """
 
+import re
 from typing import Dict, Any, List, Optional
 from app.entities.patterns import (
     extract_dates,
@@ -48,6 +49,7 @@ def extract_entities(text: str) -> Dict[str, Any]:
             "ids": [],
             "aadhaar_numbers": [],
             "pan_numbers": [],
+            "signatories": [],
             "total_entities": 0,
             "has_entities": False,
             "primary_date": None,
@@ -64,6 +66,7 @@ def extract_entities(text: str) -> Dict[str, Any]:
     ids = extract_ids(raw)
     aadhaar = extract_aadhaar(raw)
     pan = extract_pan(raw)
+    signatories = extract_signatories(raw)
 
     total_count = (
         len(dates)
@@ -89,6 +92,7 @@ def extract_entities(text: str) -> Dict[str, Any]:
         "ids": ids,
         "aadhaar_numbers": aadhaar,
         "pan_numbers": pan,
+        "signatories": signatories,
         "total_entities": total_count,
         "has_entities": total_count > 0,
         "primary_date": primary_date,
@@ -119,5 +123,43 @@ def format_entities_summary(entities: Dict[str, Any]) -> str:
         parts.append(f"Phone: {entities['phone_numbers'][0]}")
     if entities.get("urls"):
         parts.append(f"URL: {entities['urls'][0]}")
+    if entities.get("signatories"):
+        parts.append(f"Signatory: {entities['signatories'][0]}")
 
     return " | ".join(parts) if parts else "No entities detected"
+
+
+_SIGNATORY_SAME_LINE_RE = re.compile(
+    r"(?:authorized\s+signatory|signed\s+by|signature\s+of|sd/-)\s*[:\-]?\s*([A-Za-z][A-Za-z.\s]{2,45})",
+    re.IGNORECASE,
+)
+_CLOSING_LINE_RE = re.compile(
+    r"^(?:yours\s+(?:sincerely|faithfully|truly)|regards|authorized\s+signatory|signature)\b[:,.\s]*$",
+    re.IGNORECASE,
+)
+
+
+def extract_signatories(text: str) -> List[str]:
+    """Extracts likely signatory names appearing after signature/closing cues."""
+    found: List[str] = []
+    try:
+        lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+        for idx, line in enumerate(lines):
+            m = _SIGNATORY_SAME_LINE_RE.search(line)
+            if m:
+                cand = re.sub(r"\s+", " ", m.group(1)).strip(" .,-:")
+                if 2 <= len(cand) <= 50 and cand not in found:
+                    found.append(cand)
+            if _CLOSING_LINE_RE.match(line) and idx + 1 < len(lines):
+                nxt = re.sub(r"\s+", " ", lines[idx + 1]).strip(" .,-:")
+                letters = sum(1 for c in nxt if c.isalpha())
+                if (
+                    3 <= len(nxt) <= 45
+                    and letters >= max(3, int(len(nxt) * 0.65))
+                    and not any(ch.isdigit() for ch in nxt)
+                    and nxt not in found
+                ):
+                    found.append(nxt)
+    except Exception:
+        pass
+    return found

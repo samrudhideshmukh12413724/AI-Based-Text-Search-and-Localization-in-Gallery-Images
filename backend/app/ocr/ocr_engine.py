@@ -642,6 +642,46 @@ def extract_text_adaptive(
                         merged_boxes = refined_boxes
                         if trocr_improved:
                             preprocessing_applied.append("trocr_handwriting_refinement")
+
+            # 5B. Signature-Zone TrOCR Crop (for legible cursive signature names)
+            joined_lower = " ".join(b.get("text", "").lower() for b in merged_boxes)
+            has_sig_cue = any(
+                kw in joined_lower
+                for kw in ("signature", "signatory", "signed", "sincerely", "faithfully", "sd/-")
+            )
+            if (has_sig_cue or len(merged_boxes) <= 2) and not devanagari_boxes and H_orig >= 60 and W_orig >= 60:
+                from app.ocr.handwriting import get_trocr_recognizer
+
+                recognizer = get_trocr_recognizer()
+                if recognizer.ensure_loaded():
+                    sx1, sy1 = int(W_orig * 0.56), int(H_orig * 0.68)
+                    sx2, sy2 = int(W_orig * 0.96), int(H_orig * 0.93)
+                    sig_crop = img[sy1:sy2, sx1:sx2]
+                    if sig_crop is not None and sig_crop.size > 0:
+                        sig_gray = cv2.cvtColor(sig_crop, cv2.COLOR_BGR2GRAY) if len(sig_crop.shape) == 3 else sig_crop
+                        dark_ratio = float(np.mean(sig_gray < 180))
+                        if 0.005 <= dark_ratio <= 0.45:
+                            sig_text = recognizer.recognize_crop(sig_crop)
+                            if sig_text:
+                                letters = sum(1 for c in sig_text if c.isalpha())
+                                if (
+                                    3 <= len(sig_text) <= 45
+                                    and letters >= max(3, int(len(sig_text) * 0.70))
+                                    and sig_text.lower() not in joined_lower
+                                ):
+                                    merged_boxes.append({
+                                        "text": sig_text,
+                                        "confidence": 0.65,
+                                        "bbox": {
+                                            "x": sx1,
+                                            "y": sy1,
+                                            "width": max(1, sx2 - sx1),
+                                            "height": max(1, sy2 - sy1),
+                                        },
+                                        "orientation": "0",
+                                        "is_signature_name": True,
+                                    })
+                                    preprocessing_applied.append("trocr_signature_zone")
         except Exception as trocr_err:
             print(f"[OCR Engine] TrOCR refinement skipped: {trocr_err}")
 
