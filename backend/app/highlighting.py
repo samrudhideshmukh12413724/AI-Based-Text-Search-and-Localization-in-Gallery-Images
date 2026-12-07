@@ -166,7 +166,7 @@ def get_semantic_highlights(
     query_embedding: np.ndarray,
     text: str,
     model=None,
-    threshold: float = 0.38,
+    threshold: float = 0.50,
     max_terms: int = 4,
 ) -> list[str]:
     """
@@ -193,10 +193,9 @@ def get_semantic_highlights(
     ]
 
     if not scored_candidates:
-        # Only fall back if a phrase is genuinely related (>= 0.48 cosine similarity);
-        # lower scores cause unrelated text (e.g., "pairing unsuccessful") to light up.
+        # Only fall back if a phrase is genuinely related (>= 0.50 cosine similarity).
         top_candidates = sorted(zip(candidates, scores), key=lambda x: x[1], reverse=True)
-        if top_candidates and top_candidates[0][1] >= 0.48:
+        if top_candidates and top_candidates[0][1] >= 0.50:
             scored_candidates = [(top_candidates[0][0], float(top_candidates[0][1]))]
 
     return _filter_and_subsume_phrases(scored_candidates, max_terms=max_terms)
@@ -401,7 +400,7 @@ def build_highlight_payload(
     raw_text: str,
     search_type: str = "semantic",
     query_embedding: np.ndarray = None,
-    threshold: float = 0.38,
+    threshold: float = 0.50,
     max_terms: int = 4,
     word_boxes: list[dict] = None,
     image_width: int = 0,
@@ -456,12 +455,13 @@ def build_highlight_payload(
                     highlight_terms.append(t)
         matched_concepts = highlight_terms[:3]
 
+    box_terms = get_keyword_highlights(query, raw_text)
     text_boxes = get_text_bounding_boxes(
         query=query,
         word_boxes=word_boxes or [],
         image_width=image_width,
         image_height=image_height,
-        highlight_terms=highlight_terms,
+        highlight_terms=box_terms,
     )
 
     return {

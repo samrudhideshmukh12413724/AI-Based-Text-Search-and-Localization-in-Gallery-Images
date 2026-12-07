@@ -1528,6 +1528,9 @@ def search_images(
         if is_gibberish_q:
             return []
         try:
+            q_words = re.findall(r"[a-zA-Z0-9\u0900-\u097F]+", body.query)
+            if len(q_words) <= 2:
+                return []
             return run_semantic_search(body.query, top_k=25, user_id=scoped_user_id)
         except Exception as e:
             print(f"[Search Engine] Semantic search error: {e}")
@@ -1756,8 +1759,8 @@ def search_images(
         # Case B: Text-Only Match
         elif has_text:
             raw_t = text_candidates[img_id]["score"]
-            # Reject weak semantic drift matches (< 0.29) aligned with calibrated MiniLM floor
-            if not is_kw and raw_t < 0.29:
+            # Reject weak semantic drift matches (< 0.45)
+            if not is_kw and raw_t < 0.45:
                 continue
             if is_kw and raw_t >= 0.98:
                 t_score = 1.00
@@ -1913,8 +1916,8 @@ def search_images(
         if r.get("search_type") in ("semantic", "multimodal")
     ]
     custom_scorer = get_custom_scorer()
-    raw_adaptive = custom_scorer.compute_adaptive_threshold(body.query, semantic_scores) if semantic_scores else 0.29
-    adaptive_cutoff = min(0.32, max(0.29, raw_adaptive))
+    raw_adaptive = custom_scorer.compute_adaptive_threshold(body.query, semantic_scores) if semantic_scores else 0.45
+    adaptive_cutoff = min(0.50, max(0.45, raw_adaptive))
     fused_results = [
         r for r in fused_results
         if r.get("search_type") == "keyword" or r.get("similarity_score", 0.0) >= adaptive_cutoff
