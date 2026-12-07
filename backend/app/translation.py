@@ -146,6 +146,31 @@ INDIC_TRANSLATION_MAP = {
     "प्रतिज्ञापत्र": "affidavit",
     "करार": "agreement / contract",
     "हमीपत्र": "undertaking",
+
+    # Shops, Markets, Objects & Everyday Scenes (Hindi/Marathi <-> English)
+    "दुकान": "shop / store",
+    "किराणा": "grocery / kirana / shop",
+    "चहा": "tea / chai / stall",
+    "चाय": "tea / chai / stall",
+    "मेडिकल": "medical / pharmacy",
+    "औषधालय": "pharmacy / medical",
+    "मिठाई": "sweets / mithai / shop",
+    "बेकरी": "bakery",
+    "हॉटेल": "hotel / restaurant",
+    "पुस्तक": "book / bookstore",
+    "फुल": "flower / flowers",
+    "फूल": "flower / flowers",
+    "गुलाब": "rose / roses / flower",
+    "झाड": "tree",
+    "पेड़": "tree",
+    "टेबल": "table",
+    "मेज": "table",
+    "खुर्ची": "chair",
+    "कुर्सी": "chair",
+    "मुलगी": "girl",
+    "लड़की": "girl",
+    "बाजार": "market / bazaar",
+    "भाजी": "vegetables / market",
 }
 
 # Reverse mapping from English terms to Indic vocabulary

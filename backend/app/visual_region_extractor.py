@@ -232,6 +232,13 @@ class VisualRegionExtractor:
             (int(W * 0.08), int(H * 0.35), int(W * 0.84), int(H * 0.33), "card_proposal"),
             # Lower-Page Card Proposal (Attachment slot)
             (int(W * 0.08), int(H * 0.52), int(W * 0.84), int(H * 0.35), "card_proposal"),
+            # Crowded-Scene 3x2 Spatial Grid (localizes multiple shops/objects in street & market photos)
+            (int(W * 0.02), int(H * 0.04), int(W * 0.44), int(H * 0.54), "quadrant_anchor"),
+            (int(W * 0.28), int(H * 0.04), int(W * 0.44), int(H * 0.54), "quadrant_anchor"),
+            (int(W * 0.54), int(H * 0.04), int(W * 0.44), int(H * 0.54), "quadrant_anchor"),
+            (int(W * 0.02), int(H * 0.42), int(W * 0.44), int(H * 0.54), "quadrant_anchor"),
+            (int(W * 0.28), int(H * 0.42), int(W * 0.44), int(H * 0.54), "quadrant_anchor"),
+            (int(W * 0.54), int(H * 0.42), int(W * 0.44), int(H * 0.54), "quadrant_anchor"),
             # Full Document (Global context)
             (0, 0, W, H, "full_doc"),
         ]
@@ -269,8 +276,8 @@ class VisualRegionExtractor:
                     continue
             filtered_boxes.append(box)
 
-        # Cap proposals to top 6 highest-priority regions to eliminate drift & phantom noise
-        filtered_boxes = filtered_boxes[:6]
+        # Cap proposals to top 10 highest-priority regions (supports crowded multi-shop/object scenes)
+        filtered_boxes = filtered_boxes[:10]
 
         # ---------------------------------------------------------------------
         # 6. Build VisualRegion Objects
