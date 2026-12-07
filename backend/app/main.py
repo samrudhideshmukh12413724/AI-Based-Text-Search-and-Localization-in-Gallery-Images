@@ -559,6 +559,21 @@ async def decrypt_stego_upload(
         tmp_path.write_bytes(raw)
         raw_extracted = extract_stego_text(tmp_path)
         if not raw_extracted:
+            try:
+                import cv2 as _cv2, numpy as _np
+                _im = _cv2.imread(str(tmp_path), _cv2.IMREAD_UNCHANGED)
+                _shape = _im.shape if _im is not None else None
+                _rgb16 = (
+                    _np.packbits((_im[:, :, [2, 1, 0]].reshape(-1)[:128] & 1).astype(_np.uint8)).tobytes()
+                    if _im is not None and _im.ndim == 3 and _im.shape[2] >= 3
+                    else b""
+                )
+                print(
+                    f"[StegoDebug] name={file.filename} bytes={len(raw)} magic={raw[:8].hex()} shape={_shape} rgb_lsb={_rgb16!r}",
+                    flush=True,
+                )
+            except Exception:
+                pass
             return {"found": False, "text": "", "format": "None"}
 
         from app.steganography import decrypt_stego_payload

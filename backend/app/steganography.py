@@ -84,20 +84,29 @@ def _extract_from_flat_stream(flat: np.ndarray) -> str:
         legacy_bytes = np.packbits(legacy_bits, bitorder=bitorder).tobytes()
 
         # 3A. Fernet ('gAAAAA...') or OpenSSL/CryptoJS AES ('U2FsdGVkX1') base64 token
-        if legacy_bytes.startswith((b"gAAAAA", b"U2FsdGVkX1")):
+        # Search within first 64 bytes in case a custom header/length prefix precedes the token
+        tok_pos = -1
+        min_tok_len = 60
+        for prefix, mlen in ((b"gAAAAA", 60), (b"U2FsdGVkX1", 24)):
+            pos = legacy_bytes.find(prefix, 0, 64)
+            if pos != -1:
+                tok_pos = pos
+                min_tok_len = mlen
+                break
+        if tok_pos != -1:
             b64_chars = set(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_-")
-            end_f = 0
+            end_f = tok_pos
             while end_f < len(legacy_bytes) and legacy_bytes[end_f] in b64_chars:
                 if legacy_bytes[end_f] == ord("="):
                     while end_f < len(legacy_bytes) and legacy_bytes[end_f] == ord("="):
                         end_f += 1
                     break
                 end_f += 1
-            min_tok_len = 24 if legacy_bytes.startswith(b"U2FsdGVkX1") else 60
-            if end_f >= min_tok_len:
-                usable = end_f - (end_f % 4)
+            tok_len = end_f - tok_pos
+            if tok_len >= min_tok_len:
+                usable = tok_len - (tok_len % 4)
                 if usable >= min_tok_len:
-                    return legacy_bytes[:usable].decode("ascii", errors="ignore")
+                    return legacy_bytes[tok_pos : tok_pos + usable].decode("ascii", errors="ignore")
 
         null_idx = legacy_bytes.find(b"\x00")
         raw_slice = legacy_bytes[:null_idx] if null_idx != -1 else legacy_bytes
