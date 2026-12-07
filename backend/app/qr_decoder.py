@@ -164,25 +164,64 @@ def scrape_web_context(url: str, timeout: float = 2.0) -> Dict[str, str]:
             headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DocuLensAI/5.0 WebContextFetcher"}
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
+            final_url = resp.geturl() or url
+            if final_url != url:
+                result["final_url"] = final_url
             content_type = resp.headers.get("Content-Type", "")
             if "text/html" in content_type:
                 html_bytes = resp.read(65536)
                 html_text = html_bytes.decode("utf-8", errors="ignore")
 
-                title_match = re.search(r"<title[^>]*>(.*?)</title>", html_text, re.IGNORECASE | re.DOTALL)
-                if title_match:
-                    result["title"] = re.sub(r"\s+", " ", title_match.group(1)).strip()
+                def _meta_content(attr_name: str, attr_val: str) -> str:
+                    m = re.search(
+                        rf'<meta[^>]*{attr_name}=["\']{attr_val}["\'][^>]*content=["\'](.*?)["\']',
+                        html_text,
+                        re.IGNORECASE | re.DOTALL,
+                    )
+                    if not m:
+                        m = re.search(
+                            rf'<meta[^>]*content=["\'](.*?)["\'][^>]*{attr_name}=["\']{attr_val}["\']',
+                            html_text,
+                            re.IGNORECASE | re.DOTALL,
+                        )
+                    return re.sub(r"\s+", " ", m.group(1)).strip() if m else ""
 
-                desc_match = re.search(r'<meta[^>]*name=["\']description["\'][^>]*content=["\'](.*?)["\']', html_text, re.IGNORECASE | re.DOTALL)
-                if not desc_match:
-                    desc_match = re.search(r'<meta[^>]*content=["\'](.*?)["\'][^>]*name=["\']description["\']', html_text, re.IGNORECASE | re.DOTALL)
-                if desc_match:
-                    result["description"] = re.sub(r"\s+", " ", desc_match.group(1)).strip()
+                def _is_login_wall(txt: str) -> bool:
+                    tl = txt.lower().strip()
+                    return any(
+                        bad in tl
+                        for bad in (
+                            "login • instagram",
+                            "log in or sign up",
+                            "sign up | linkedin",
+                            "linkedin login",
+                            "log into facebook",
+                            "just a moment",
+                            "attention required",
+                        )
+                    )
+
+                title_match = re.search(r"<title[^>]*>(.*?)</title>", html_text, re.IGNORECASE | re.DOTALL)
+                raw_title = re.sub(r"\s+", " ", title_match.group(1)).strip() if title_match else ""
+                og_title = _meta_content("property", "og:title") or _meta_content("name", "twitter:title")
+                chosen_title = og_title if (og_title and not _is_login_wall(og_title)) else raw_title
+                if chosen_title and not _is_login_wall(chosen_title):
+                    result["title"] = chosen_title
+
+                desc = (
+                    _meta_content("property", "og:description")
+                    or _meta_content("name", "description")
+                    or _meta_content("name", "twitter:description")
+                )
+                if desc and not _is_login_wall(desc):
+                    result["description"] = desc
 
                 h1_match = re.search(r"<h1[^>]*>(.*?)</h1>", html_text, re.IGNORECASE | re.DOTALL)
                 if h1_match:
                     clean_h1 = re.sub(r"<[^>]+>", "", h1_match.group(1))
-                    result["header"] = re.sub(r"\s+", " ", clean_h1).strip()
+                    clean_h1 = re.sub(r"\s+", " ", clean_h1).strip()
+                    if clean_h1 and not _is_login_wall(clean_h1):
+                        result["header"] = clean_h1
     except Exception:
         pass
 
@@ -375,6 +414,26 @@ def enrich_qr_payload(payload: str, fetch_web: bool = True) -> Dict[str, Any]:
 
         if fetch_web:
             web_data = scrape_web_context(target_url, timeout=2.0)
+            final_url = web_data.get("final_url", "")
+            if final_url and final_url != target_url:
+                try:
+                    pf = urllib.parse.urlparse(final_url)
+                    f_dom = pf.netloc.lower().replace("www.", "").strip()
+                    f_segs = [seg for seg in pf.path.split("/") if seg.strip()]
+                    f_soc = next(
+                        (label for dom, label in _SOCIAL_DOMAIN_MAP.items() if f_dom == dom or f_dom.endswith(f".{dom}")),
+                        None,
+                    )
+                    if f_soc:
+                        f_handle = next((s for s in f_segs if s.lower() not in _SOCIAL_GENERIC_SEGMENTS), "")
+                        f_tokens = _extract_handle_tokens(f_handle)
+                        if f_tokens:
+                            readable = " ".join(f_tokens[:3])
+                            details.append(f"[Redirected {f_soc}: {f_handle} | Name: {readable}]")
+                            if readable not in payees:
+                                payees.append(readable)
+                except Exception:
+                    pass
             web_title = web_data.get("title", "")
             web_desc = web_data.get("description", "")
             if web_title:
