@@ -20,6 +20,7 @@ import java.io.FileOutputStream
 class MainActivity : FlutterActivity() {
     companion object {
         private const val CHANNEL = "com.example.ai_image_search/pdf_export"
+        private const val UPDATER_CHANNEL = "com.example.ai_image_search/app_updater"
         private const val STORAGE_PERMISSION_REQUEST_CODE = 4401
     }
 
@@ -124,6 +125,72 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATER_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getAppVersionCode" -> {
+                    try {
+                        val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+                        } else {
+                            @Suppress("DEPRECATION")
+                            packageManager.getPackageInfo(packageName, 0)
+                        }
+                        val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            pkgInfo.longVersionCode.toInt()
+                        } else {
+                            @Suppress("DEPRECATION")
+                            pkgInfo.versionCode
+                        }
+                        result.success(
+                            mapOf(
+                                "versionCode" to vCode,
+                                "versionName" to (pkgInfo.versionName ?: "1.0.0"),
+                                "lastUpdateTime" to (pkgInfo.lastUpdateTime / 1000L).toInt()
+                            )
+                        )
+                    } catch (e: Exception) {
+                        result.error("VERSION_ERROR", e.message ?: "Failed to read version", null)
+                    }
+                }
+
+                "getUpdatesDir" -> {
+                    val dir = File(cacheDir, "updates").apply { mkdirs() }
+                    result.success(dir.absolutePath)
+                }
+
+                "installApk" -> {
+                    val path = call.argument<String>("path")
+                    if (path.isNullOrBlank()) {
+                        result.error("INVALID_PATH", "No APK path provided.", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val file = File(path)
+                        if (!file.exists()) {
+                            result.error("FILE_NOT_FOUND", "Downloaded APK file not found.", null)
+                            return@setMethodCallHandler
+                        }
+                        val uri = FileProvider.getUriForFile(
+                            this,
+                            "${applicationContext.packageName}.fileprovider",
+                            file
+                        )
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("INSTALL_FAILED", e.message ?: "Unable to launch installer.", null)
+                    }
+                }
+
+                else -> result.notImplemented()
+            }
+        }
     }
 
     override fun onRequestPermissionsResult(
@@ -145,6 +212,72 @@ class MainActivity : FlutterActivity() {
                 finishSavePdf(bytes, name, allowPublicDownloads = granted, result = res)
             } else {
                 res.error("INVALID_PDF", "PDF payload was lost during permission request.", null)
+            }
+        }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATER_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getAppVersionCode" -> {
+                    try {
+                        val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+                        } else {
+                            @Suppress("DEPRECATION")
+                            packageManager.getPackageInfo(packageName, 0)
+                        }
+                        val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            pkgInfo.longVersionCode.toInt()
+                        } else {
+                            @Suppress("DEPRECATION")
+                            pkgInfo.versionCode
+                        }
+                        result.success(
+                            mapOf(
+                                "versionCode" to vCode,
+                                "versionName" to (pkgInfo.versionName ?: "1.0.0"),
+                                "lastUpdateTime" to (pkgInfo.lastUpdateTime / 1000L).toInt()
+                            )
+                        )
+                    } catch (e: Exception) {
+                        result.error("VERSION_ERROR", e.message ?: "Failed to read version", null)
+                    }
+                }
+
+                "getUpdatesDir" -> {
+                    val dir = File(cacheDir, "updates").apply { mkdirs() }
+                    result.success(dir.absolutePath)
+                }
+
+                "installApk" -> {
+                    val path = call.argument<String>("path")
+                    if (path.isNullOrBlank()) {
+                        result.error("INVALID_PATH", "No APK path provided.", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val file = File(path)
+                        if (!file.exists()) {
+                            result.error("FILE_NOT_FOUND", "Downloaded APK file not found.", null)
+                            return@setMethodCallHandler
+                        }
+                        val uri = FileProvider.getUriForFile(
+                            this,
+                            "${applicationContext.packageName}.fileprovider",
+                            file
+                        )
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("INSTALL_FAILED", e.message ?: "Unable to launch installer.", null)
+                    }
+                }
+
+                else -> result.notImplemented()
             }
         }
     }

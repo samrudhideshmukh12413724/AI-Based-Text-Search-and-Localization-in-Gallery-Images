@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../services/api_service.dart';
+import '../services/app_updater_service.dart';
 import '../theme/app_theme.dart';
 import 'auth_screen.dart';
 import 'steganography_lab_screen.dart';
@@ -259,6 +260,17 @@ class _SettingsTabState extends State<SettingsTab> {
                     leading: const Icon(Icons.verified_user_outlined, color: AppTheme.primary),
                     title: const Text('Steganography Lab (Classroom Demo)', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
                     subtitle: const Text('Hide & reveal sample LSB messages vs. visible OCR', style: TextStyle(fontSize: 11.5)),
+                    trailing: const Icon(Icons.chevron_right_rounded, color: AppTheme.primary),
+                  ),
+                  const Divider(height: 1, color: AppTheme.border),
+                  ListTile(
+                    onTap: () => AppUpdaterService.checkAndPromptIfNeeded(
+                      context,
+                      manual: true,
+                    ),
+                    leading: const Icon(Icons.system_update_rounded, color: AppTheme.primary),
+                    title: const Text('Check for App Updates', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+                    subtitle: const Text('Download & install latest DocuLens AI build inside the app', style: TextStyle(fontSize: 11.5)),
                     trailing: const Icon(Icons.chevron_right_rounded, color: AppTheme.primary),
                   ),
                 ],

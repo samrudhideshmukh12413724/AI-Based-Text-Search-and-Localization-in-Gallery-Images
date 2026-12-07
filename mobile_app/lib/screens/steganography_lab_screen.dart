@@ -5,7 +5,9 @@ import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 
+import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 
 /// Pure-Dart LSB (Least Significant Bit) steganography decoder/encoder helper.
@@ -478,7 +480,13 @@ class _SteganographyLabScreenState extends State<SteganographyLabScreen> {
         _pickedDecryptedText = null;
       });
 
-      final res = await LsbStegoDemoHelper.decryptImageBytes(bytes);
+      // Try server-side stego decoder first so backend improvements apply immediately without APK rebuilds,
+      // then fall back to local on-device LSB/chunk decoding.
+      ({bool found, String text, String format}) res =
+          await _tryServerDecrypt(bytes, picked.name);
+      if (!res.found) {
+        res = await LsbStegoDemoHelper.decryptImageBytes(bytes);
+      }
       if (!mounted) return;
       setState(() {
         _decryptingPicked = false;
@@ -494,6 +502,33 @@ class _SteganographyLabScreenState extends State<SteganographyLabScreen> {
         _pickedDecryptedText = 'Failed to inspect image: $e';
       });
     }
+  }
+
+  Future<({bool found, String text, String format})> _tryServerDecrypt(
+    Uint8List bytes,
+    String fileName,
+  ) async {
+    try {
+      final base = ApiService.baseUrl.replaceAll(RegExp(r'/+$'), '');
+      final req = http.MultipartRequest('POST', Uri.parse('$base/stego/decrypt'))
+        ..files.add(
+          http.MultipartFile.fromBytes('file', bytes, filename: fileName),
+        );
+      final streamed = await req.send().timeout(const Duration(seconds: 8));
+      final body = await streamed.stream.bytesToString();
+      if (streamed.statusCode == 200) {
+        final data = jsonDecode(body) as Map<String, dynamic>;
+        if (data['found'] == true &&
+            (data['text'] as String? ?? '').trim().isNotEmpty) {
+          return (
+            found: true,
+            text: (data['text'] as String).trim(),
+            format: (data['format'] as String?) ?? 'Server Stego Engine',
+          );
+        }
+      }
+    } catch (_) {}
+    return (found: false, text: '', format: 'None');
   }
 
   @override

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/app_updater_service.dart';
 import '../theme/app_theme.dart';
 import 'dashboard_tab.dart';
 import 'search_tab.dart';
@@ -22,6 +23,11 @@ class _MainShellState extends State<MainShell> {
   void initState() {
     super.initState();
     _currentIndex = widget.initialIndex;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        AppUpdaterService.checkAndPromptIfNeeded(context);
+      }
+    });
   }
 
   void _onSearchRequestedFromHome(String query) {

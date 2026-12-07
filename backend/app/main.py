@@ -503,6 +503,67 @@ def download_app_apk():
     )
 
 
+@app.get("/app/version")
+def get_app_version():
+    """Returns latest Android APK version metadata for in-app OTA self-updates."""
+    apk_path = ROOT_DIR / "DocuLens_AI_App.apk"
+    if not apk_path.is_file():
+        parent_apk = ROOT_DIR.parent / "DocuLens_AI_App.apk"
+        if parent_apk.is_file():
+            apk_path = parent_apk
+        else:
+            return {
+                "available": False,
+                "version_name": "1.0.0",
+                "version_code": 1,
+                "apk_url": "/download/apk",
+                "size_bytes": 0,
+            }
+
+    stat = apk_path.stat()
+    version_name = "1.0.2"
+    version_code = 2
+    meta_file = apk_path.with_name("app_version.json")
+    if meta_file.is_file():
+        try:
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            version_name = str(meta.get("version_name", version_name))
+            version_code = int(meta.get("version_code", version_code))
+        except Exception:
+            pass
+
+    return {
+        "available": True,
+        "version_name": version_name,
+        "version_code": version_code,
+        "apk_url": "/download/apk",
+        "size_bytes": stat.st_size,
+        "updated_at": int(stat.st_mtime),
+    }
+
+
+@app.post("/stego/decrypt")
+async def decrypt_stego_upload(file: UploadFile = File(...)):
+    """Server-side steganography extraction so decoder updates apply instantly without rebuilding the APK."""
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(400, "Empty image file")
+    suffix = Path(file.filename or "upload.png").suffix or ".png"
+    tmp_dir = ROOT_DIR / "uploads" / "_tmp_stego"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tmp_path = tmp_dir / f"stego_{uuid.uuid4().hex}{suffix}"
+    try:
+        tmp_path.write_bytes(raw)
+        extracted = extract_stego_text(tmp_path)
+        return {
+            "found": bool(extracted),
+            "text": extracted,
+            "format": "Server Stego Engine" if extracted else "None",
+        }
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
 @app.post("/auth/register", response_model=dict)
 def register_user(user: UserRegister):
     if user.is_admin:
