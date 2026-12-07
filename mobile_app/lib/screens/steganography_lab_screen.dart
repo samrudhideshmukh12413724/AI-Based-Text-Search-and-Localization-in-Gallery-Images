@@ -127,78 +127,148 @@ class LsbStegoDemoHelper {
 
       final rgba = byteData.buffer.asUint8List();
       final pixelCount = rgba.length ~/ 4;
-      // OpenCV stores BGR; convert RGBA -> BGR LSB stream to match backend
       final bgrLsbs = Uint8List(pixelCount * 3);
+      final rgbLsbs = Uint8List(pixelCount * 3);
+      final rgbaLsbs = Uint8List(pixelCount * 4);
+      final bgraLsbs = Uint8List(pixelCount * 4);
+      final rLsbs = Uint8List(pixelCount);
+      final gLsbs = Uint8List(pixelCount);
+      final bLsbs = Uint8List(pixelCount);
+
       for (int p = 0; p < pixelCount; p++) {
-        final r = rgba[p * 4];
-        final g = rgba[p * 4 + 1];
-        final b = rgba[p * 4 + 2];
-        bgrLsbs[p * 3] = b & 1;
-        bgrLsbs[p * 3 + 1] = g & 1;
-        bgrLsbs[p * 3 + 2] = r & 1;
+        final r = rgba[p * 4] & 1;
+        final g = rgba[p * 4 + 1] & 1;
+        final b = rgba[p * 4 + 2] & 1;
+        final a = rgba[p * 4 + 3] & 1;
+
+        bgrLsbs[p * 3] = b;
+        bgrLsbs[p * 3 + 1] = g;
+        bgrLsbs[p * 3 + 2] = r;
+
+        rgbLsbs[p * 3] = r;
+        rgbLsbs[p * 3 + 1] = g;
+        rgbLsbs[p * 3 + 2] = b;
+
+        rgbaLsbs[p * 4] = r;
+        rgbaLsbs[p * 4 + 1] = g;
+        rgbaLsbs[p * 4 + 2] = b;
+        rgbaLsbs[p * 4 + 3] = a;
+
+        bgraLsbs[p * 4] = b;
+        bgraLsbs[p * 4 + 1] = g;
+        bgraLsbs[p * 4 + 2] = r;
+        bgraLsbs[p * 4 + 3] = a;
+
+        rLsbs[p] = r;
+        gLsbs[p] = g;
+        bLsbs[p] = b;
       }
 
-      if (bgrLsbs.length >= 96) {
-        int readByte(int byteOffset) {
-          int val = 0;
-          final base = byteOffset * 8;
-          for (int bit = 0; bit < 8; bit++) {
-            val = (val << 1) | bgrLsbs[base + bit];
-          }
-          return val;
-        }
+      final candidates = <({String label, Uint8List bits})>[
+        (label: 'BGR', bits: bgrLsbs),
+        (label: 'RGB', bits: rgbLsbs),
+        (label: 'RGBA', bits: rgbaLsbs),
+        (label: 'BGRA', bits: bgraLsbs),
+        (label: 'R-Channel', bits: rLsbs),
+        (label: 'G-Channel', bits: gLsbs),
+        (label: 'B-Channel', bits: bLsbs),
+      ];
 
-        // 1. Check "DLS1" magic + 4-byte length + UTF-8 + 4-byte CRC32
-        if (readByte(0) == 0x44 &&
-            readByte(1) == 0x4C &&
-            readByte(2) == 0x53 &&
-            readByte(3) == 0x31) {
-          final len = (readByte(4) << 24) |
-              (readByte(5) << 16) |
-              (readByte(6) << 8) |
-              readByte(7);
-          final totalBytes = 8 + len + 4;
-          if (len >= 0 &&
-              len <= 1000000 &&
-              totalBytes * 8 <= bgrLsbs.length) {
-            final payload = Uint8List(len);
-            for (int i = 0; i < len; i++) {
-              payload[i] = readByte(8 + i);
-            }
-            final storedCrc = (readByte(8 + len) << 24) |
-                (readByte(8 + len + 1) << 16) |
-                (readByte(8 + len + 2) << 8) |
-                readByte(8 + len + 3);
-            if (_crc32(payload) == (storedCrc & 0xFFFFFFFF)) {
-              final decoded = utf8.decode(payload, allowMalformed: true);
-              return (found: true, text: decoded, format: 'DLS1 UTF-8 + CRC32');
-            }
-          }
-        }
-
-        // 2. Legacy ASCII fallback (e.g., ED25519_SIG: / ZK_HMAC / plain null-terminated ASCII)
-        final maxBytes =
-            (bgrLsbs.length ~/ 8) < 512 ? (bgrLsbs.length ~/ 8) : 512;
-        final legacyBytes = <int>[];
-        for (int i = 0; i < maxBytes; i++) {
-          final b = readByte(i);
-          if (b == 0) break;
-          if ((b >= 32 && b <= 126) || b == 9 || b == 10 || b == 13) {
-            legacyBytes.add(b);
-          } else {
-            break;
-          }
-        }
-        final legacy = ascii.decode(legacyBytes, allowInvalid: true).trim();
-        if (legacy.length >= 4 &&
-            RegExp(r'[A-Za-z0-9]').hasMatch(legacy)) {
-          return (found: true, text: legacy, format: 'Legacy ASCII LSB');
+      for (final candidate in candidates) {
+        final decoded = _tryExtractFromBitStream(candidate.bits, candidate.label);
+        if (decoded.found) {
+          return decoded;
         }
       }
       return (found: false, text: '', format: 'None');
     } catch (_) {
       return (found: false, text: '', format: 'Error');
     }
+  }
+
+  static ({bool found, String text, String format}) _tryExtractFromBitStream(
+    Uint8List lsbStream,
+    String channelLabel,
+  ) {
+    if (lsbStream.length < 96) {
+      return (found: false, text: '', format: 'None');
+    }
+
+    int readByte(int byteOffset) {
+      int val = 0;
+      final base = byteOffset * 8;
+      for (int bit = 0; bit < 8; bit++) {
+        val = (val << 1) | lsbStream[base + bit];
+      }
+      return val;
+    }
+
+    // 1. Check "DLS1" magic + 4-byte length + UTF-8 + 4-byte CRC32
+    if (readByte(0) == 0x44 &&
+        readByte(1) == 0x4C &&
+        readByte(2) == 0x53 &&
+        readByte(3) == 0x31) {
+      final len = (readByte(4) << 24) |
+          (readByte(5) << 16) |
+          (readByte(6) << 8) |
+          readByte(7);
+      final totalBytes = 8 + len + 4;
+      if (len >= 0 &&
+          len <= 1000000 &&
+          totalBytes * 8 <= lsbStream.length) {
+        final payload = Uint8List(len);
+        for (int i = 0; i < len; i++) {
+          payload[i] = readByte(8 + i);
+        }
+        final storedCrc = (readByte(8 + len) << 24) |
+            (readByte(8 + len + 1) << 16) |
+            (readByte(8 + len + 2) << 8) |
+            readByte(8 + len + 3);
+        if (_crc32(payload) == (storedCrc & 0xFFFFFFFF)) {
+          final decoded = utf8.decode(payload, allowMalformed: true);
+          return (
+            found: true,
+            text: decoded,
+            format: 'DLS1 $channelLabel UTF-8 + CRC32'
+          );
+        }
+      }
+    }
+
+    // 2. Legacy / standard null-terminated or delimiter-terminated ASCII LSB
+    final maxBytes =
+        (lsbStream.length ~/ 8) < 512 ? (lsbStream.length ~/ 8) : 512;
+    final legacyBytes = <int>[];
+    for (int i = 0; i < maxBytes; i++) {
+      final b = readByte(i);
+      if (b == 0) break;
+      if ((b >= 32 && b <= 126) || b == 9 || b == 10 || b == 13) {
+        legacyBytes.add(b);
+      } else {
+        break;
+      }
+    }
+
+    var legacy = ascii.decode(legacyBytes, allowInvalid: true);
+    const delimiters = ['#####', '====', '<<END>>', '[END]', r'$t3g0'];
+    for (final delim in delimiters) {
+      final idx = legacy.indexOf(delim);
+      if (idx != -1) {
+        legacy = legacy.substring(0, idx);
+        break;
+      }
+    }
+    legacy = legacy.trim();
+
+    if (legacy.length >= 4 && RegExp(r'[A-Za-z0-9]').hasMatch(legacy)) {
+      return (
+        found: true,
+        text: legacy,
+        format: '$channelLabel ASCII LSB'
+      );
+    }
+
+    return (found: false, text: '', format: 'None');
   }
 
   static int _crc32(Uint8List data) {
