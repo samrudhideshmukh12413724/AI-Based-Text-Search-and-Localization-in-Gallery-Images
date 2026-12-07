@@ -117,6 +117,47 @@ def _extract_from_flat_stream(flat: np.ndarray) -> str:
                 if len(text) >= 4 and len(set(text)) > 1 and any(c.isalnum() for c in text):
                     return text
 
+    # 6. Classic 9-bit-per-char (3-pixels-per-char, 9th bit = stop flag 1) LSB used by GeeksforGeeks/Python tutorials
+    if flat.size >= 9 * 4:
+        max_chars = min(512, flat.size // 9)
+        chars_9 = []
+        stopped_cleanly = False
+        for idx in range(max_chars):
+            chunk = flat[idx * 9 : idx * 9 + 9] & 1
+            byte_val = 0
+            for b in chunk[:8]:
+                byte_val = (byte_val << 1) | int(b)
+            if not ((32 <= byte_val <= 126) or byte_val in (9, 10, 13)):
+                break
+            chars_9.append(byte_val)
+            if int(chunk[8]) == 1:
+                stopped_cleanly = True
+                break
+        if stopped_cleanly and len(chars_9) >= 4:
+            text = bytes(chars_9).decode("ascii", errors="ignore").strip()
+            if len(text) >= 4 and len(set(text)) > 1 and any(c.isalnum() for c in text):
+                return text
+
+    # 7. 2-bit LSB (2 bits per channel) null/delimiter-terminated ASCII
+    if flat.size >= 16:
+        max_2bit = min(flat.size, 2048)
+        pairs = (flat[:max_2bit] & 0x03).astype(np.uint8)
+        n_bytes = pairs.size // 4
+        if n_bytes >= 4:
+            p4 = pairs[: n_bytes * 4].reshape(-1, 4)
+            bytes_2bit = ((p4[:, 0] << 6) | (p4[:, 1] << 4) | (p4[:, 2] << 2) | p4[:, 3]).tobytes()
+            end_2 = bytes_2bit.find(b"\x00")
+            for delim in _COMMON_DELIMITERS:
+                d_idx = bytes_2bit.find(delim)
+                if d_idx != -1 and (end_2 == -1 or d_idx < end_2):
+                    end_2 = d_idx
+            if end_2 >= 4:
+                cand2 = bytes_2bit[:end_2]
+                if all((32 <= b <= 126) or b in (9, 10, 13) for b in cand2):
+                    text = cand2.decode("ascii", errors="ignore").strip()
+                    if len(text) >= 4 and len(set(text)) > 1 and any(c.isalnum() for c in text):
+                        return text
+
     return ""
 
 
@@ -221,10 +262,22 @@ def _extract_file_metadata_stego(image_path: Path) -> str:
     if raw[:8] == b"\x89PNG\r\n\x1a\n":
         try:
             from PIL import Image
-            ignored = {"dpi", "icc_profile", "gamma", "srgb", "software", "xml:com.adobe.xmp", "aspect", "chromaticity", "creation time"}
+            ignored = {
+                "dpi",
+                "icc_profile",
+                "gamma",
+                "srgb",
+                "software",
+                "xml:com.adobe.xmp",
+                "aspect",
+                "chromaticity",
+                "creation time",
+                "timestamp",
+            }
             with Image.open(image_path) as im:
                 for k, v in (im.info or {}).items():
-                    if str(k).lower() in ignored:
+                    kl = str(k).lower()
+                    if kl in ignored or kl.startswith(("date:", "exif:", "png:", "tiff:")):
                         continue
                     if isinstance(v, str):
                         val = v.strip()
