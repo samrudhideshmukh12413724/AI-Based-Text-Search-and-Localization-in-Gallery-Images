@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../theme/app_theme.dart';
 
@@ -199,6 +201,122 @@ class LsbStegoDemoHelper {
 
     return utf8.decode(extractedBytes, allowMalformed: true).trim();
   }
+
+  /// Decodes any PNG/image bytes to raw pixels and extracts either:
+  /// 1. DLS1 header + UTF-8 + CRC32 (matches backend/app/steganography.py, BGR order)
+  /// 2. Legacy null-terminated ASCII (ED25519_SIG: / ZK_HMAC / plain demo text)
+  /// Falls back to BMP extraction if the bytes are a synthetic BMP.
+  static Future<({bool found, String text, String format})> decryptImageBytes(
+    Uint8List imageBytes,
+  ) async {
+    if (imageBytes.length > _bmpHeaderSize &&
+        imageBytes[0] == 0x42 &&
+        imageBytes[1] == 0x4D) {
+      final msg = extractMessage(imageBytes);
+      return (
+        found: msg.isNotEmpty,
+        text: msg,
+        format: msg.isNotEmpty ? 'BMP LSB' : 'None',
+      );
+    }
+
+    try {
+      final codec = await ui.instantiateImageCodec(imageBytes);
+      final frame = await codec.getNextFrame();
+      final byteData =
+          await frame.image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      frame.image.dispose();
+      codec.dispose();
+      if (byteData == null) {
+        return (found: false, text: '', format: 'Unreadable');
+      }
+
+      final rgba = byteData.buffer.asUint8List();
+      final pixelCount = rgba.length ~/ 4;
+      // OpenCV stores BGR; convert RGBA -> BGR LSB stream to match backend
+      final bgrLsbs = Uint8List(pixelCount * 3);
+      for (int p = 0; p < pixelCount; p++) {
+        final r = rgba[p * 4];
+        final g = rgba[p * 4 + 1];
+        final b = rgba[p * 4 + 2];
+        bgrLsbs[p * 3] = b & 1;
+        bgrLsbs[p * 3 + 1] = g & 1;
+        bgrLsbs[p * 3 + 2] = r & 1;
+      }
+
+      if (bgrLsbs.length >= 96) {
+        int readByte(int byteOffset) {
+          int val = 0;
+          final base = byteOffset * 8;
+          for (int bit = 0; bit < 8; bit++) {
+            val = (val << 1) | bgrLsbs[base + bit];
+          }
+          return val;
+        }
+
+        // Check "DLS1" magic
+        if (readByte(0) == 0x44 &&
+            readByte(1) == 0x4C &&
+            readByte(2) == 0x53 &&
+            readByte(3) == 0x31) {
+          final len = (readByte(4) << 24) |
+              (readByte(5) << 16) |
+              (readByte(6) << 8) |
+              readByte(7);
+          final totalBytes = 8 + len + 4;
+          if (len >= 0 &&
+              len <= 1000000 &&
+              totalBytes * 8 <= bgrLsbs.length) {
+            final payload = Uint8List(len);
+            for (int i = 0; i < len; i++) {
+              payload[i] = readByte(8 + i);
+            }
+            final storedCrc = (readByte(8 + len) << 24) |
+                (readByte(8 + len + 1) << 16) |
+                (readByte(8 + len + 2) << 8) |
+                readByte(8 + len + 3);
+            if (_crc32(payload) == (storedCrc & 0xFFFFFFFF)) {
+              final decoded = utf8.decode(payload, allowMalformed: true);
+              return (found: true, text: decoded, format: 'DLS1 UTF-8 + CRC32');
+            }
+          }
+        }
+
+        // Legacy ASCII fallback
+        final maxBytes =
+            (bgrLsbs.length ~/ 8) < 512 ? (bgrLsbs.length ~/ 8) : 512;
+        final legacyBytes = <int>[];
+        for (int i = 0; i < maxBytes; i++) {
+          final b = readByte(i);
+          if (b == 0) break;
+          if ((b >= 32 && b <= 126) || b == 9 || b == 10 || b == 13) {
+            legacyBytes.add(b);
+          } else {
+            break;
+          }
+        }
+        final legacy = ascii.decode(legacyBytes, allowInvalid: true).trim();
+        if (legacy.length >= 4 &&
+            RegExp(r'[A-Za-z0-9]').hasMatch(legacy)) {
+          return (found: true, text: legacy, format: 'Legacy ASCII LSB');
+        }
+      }
+      return (found: false, text: '', format: 'None');
+    } catch (_) {
+      return (found: false, text: '', format: 'Error');
+    }
+  }
+
+  static int _crc32(Uint8List data) {
+    int crc = 0xFFFFFFFF;
+    for (final b in data) {
+      crc ^= b;
+      for (int i = 0; i < 8; i++) {
+        crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB88320 : (crc >> 1);
+      }
+    }
+    return (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF;
+  }
 }
 
 class SteganographyLabScreen extends StatefulWidget {
@@ -218,6 +336,13 @@ class _SteganographyLabScreenState extends State<SteganographyLabScreen> {
   int _totalChannels = 0;
   String? _revealedMessage;
   String? _errorText;
+
+  Uint8List? _pickedEncryptedBytes;
+  String? _pickedImageName;
+  bool _decryptingPicked = false;
+  bool? _pickedHasHiddenData;
+  String? _pickedDecryptedText;
+  String? _pickedFormat;
 
   @override
   void initState() {
@@ -273,6 +398,60 @@ class _SteganographyLabScreenState extends State<SteganographyLabScreen> {
       _totalChannels = 0;
       _revealedMessage = null;
       _errorText = null;
+      _pickedEncryptedBytes = null;
+      _pickedImageName = null;
+      _pickedHasHiddenData = null;
+      _pickedDecryptedText = null;
+      _pickedFormat = null;
+    });
+  }
+
+  Future<void> _pickAndDecryptImage() async {
+    try {
+      final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      setState(() {
+        _pickedEncryptedBytes = bytes;
+        _pickedImageName = picked.name;
+        _decryptingPicked = true;
+        _pickedHasHiddenData = null;
+        _pickedDecryptedText = null;
+      });
+      final res = await LsbStegoDemoHelper.decryptImageBytes(bytes);
+      if (!mounted) return;
+      setState(() {
+        _decryptingPicked = false;
+        _pickedHasHiddenData = res.found;
+        _pickedDecryptedText = res.text;
+        _pickedFormat = res.format;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _decryptingPicked = false;
+        _pickedHasHiddenData = false;
+        _pickedDecryptedText = 'Failed to inspect image: $e';
+      });
+    }
+  }
+
+  Future<void> _loadRealEncryptedSampleAndDecrypt() async {
+    final encrypted =
+        LsbStegoDemoHelper.embedMessage(_sampleBytes, 'Secret: Hello, teacher!');
+    setState(() {
+      _pickedEncryptedBytes = encrypted.stegoBytes;
+      _pickedImageName = 'encrypted_sample.bmp';
+      _decryptingPicked = true;
+    });
+    final res =
+        await LsbStegoDemoHelper.decryptImageBytes(encrypted.stegoBytes);
+    if (!mounted) return;
+    setState(() {
+      _decryptingPicked = false;
+      _pickedHasHiddenData = res.found;
+      _pickedDecryptedText = res.text;
+      _pickedFormat = res.format;
     });
   }
 
@@ -348,6 +527,141 @@ class _SteganographyLabScreenState extends State<SteganographyLabScreen> {
                       height: 1.45,
                     ),
                   ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+
+            // Real Image Decrypt & Reveal Card
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: AppTheme.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Decrypt & Reveal Hidden Text from Any Image',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      color: AppTheme.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Pick a lossless PNG image (or test with a pre-encrypted sample) to check if it carries hidden LSB data and decrypt it.',
+                    style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          onPressed:
+                              _decryptingPicked ? null : _pickAndDecryptImage,
+                          icon: const Icon(Icons.image_search_rounded, size: 18),
+                          label: const Text('Pick PNG'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppTheme.primary,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _decryptingPicked
+                              ? null
+                              : _loadRealEncryptedSampleAndDecrypt,
+                          icon: const Icon(Icons.lock_open_rounded, size: 18),
+                          label: const Text('Encrypted Sample'),
+                          style: OutlinedButton.styleFrom(
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_pickedEncryptedBytes != null) ...[
+                    const SizedBox(height: 12),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Image.memory(
+                        _pickedEncryptedBytes!,
+                        height: 130,
+                        width: double.infinity,
+                        fit: BoxFit.contain,
+                      ),
+                    ),
+                    if (_pickedImageName != null) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        _pickedImageName!,
+                        style: const TextStyle(
+                            fontSize: 11, color: AppTheme.textMuted),
+                      ),
+                    ],
+                  ],
+                  if (_decryptingPicked) ...[
+                    const SizedBox(height: 10),
+                    const LinearProgressIndicator(),
+                  ],
+                  if (_pickedHasHiddenData != null) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: _pickedHasHiddenData!
+                            ? AppTheme.successContainer
+                            : const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: _pickedHasHiddenData!
+                              ? const Color(0xFFA7F3D0)
+                              : AppTheme.border,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _pickedHasHiddenData!
+                                ? 'Decrypted Hidden Text (${_pickedFormat ?? 'LSB'}):'
+                                : 'No hidden LSB steganography data found.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                              color: _pickedHasHiddenData!
+                                  ? const Color(0xFF065F46)
+                                  : AppTheme.textSecondary,
+                            ),
+                          ),
+                          if (_pickedHasHiddenData! &&
+                              (_pickedDecryptedText ?? '').isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              _pickedDecryptedText!,
+                              style: const TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w800,
+                                color: Color(0xFF064E3B),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),

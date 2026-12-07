@@ -29,6 +29,12 @@ void main() {
     expect(find.text('Steganography Lab'), findsOneWidget);
     expect(find.textContaining('OCR reads visible text'), findsOneWidget);
 
+    await tester.ensureVisible(find.text('Encrypted Sample'));
+    await tester.tap(find.text('Encrypted Sample'));
+    await tester.pumpAndSettle();
+    expect(find.text('Secret: Hello, teacher!'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Hide Message in Sample Image'));
     await tester.tap(find.text('Hide Message in Sample Image'));
     await tester.pumpAndSettle();
 

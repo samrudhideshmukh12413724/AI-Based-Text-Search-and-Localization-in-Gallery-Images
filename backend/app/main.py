@@ -1528,7 +1528,7 @@ def search_images(
         or (len(clean_q_raw) <= 3 and not clean_q_raw.isalpha())
         or has_mixed_alnum_token
     )
-    v_thresh = DEFAULT_VISUAL_THRESHOLD
+    v_thresh = 0.245 if DEFAULT_VISUAL_THRESHOLD > 0.245 else DEFAULT_VISUAL_THRESHOLD
     scoped_docs_for_ood = database.list_images(user_id=scoped_user_id)
     is_gibberish_q = has_ungrounded_gibberish(body.query, scoped_docs_for_ood)
 
