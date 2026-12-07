@@ -307,7 +307,18 @@ def on_startup() -> None:
 @app.get("/api/health")
 def health_check():
     """Health check endpoint for Docker, Kubernetes, and CI/CD probes."""
-    return {"status": "ok", "service": "AI Document & Image Search", "cloud_ready": True}
+    trocr_loaded = False
+    try:
+        from app.ocr import handwriting as _hw
+        trocr_loaded = bool(_hw._trocr_instance and _hw._trocr_instance._available)
+    except Exception:
+        trocr_loaded = False
+    return {
+        "status": "ok",
+        "service": "AI Document & Image Search",
+        "cloud_ready": True,
+        "trocr_loaded": trocr_loaded,
+    }
 
 
 @app.get("/", response_class=HTMLResponse)
