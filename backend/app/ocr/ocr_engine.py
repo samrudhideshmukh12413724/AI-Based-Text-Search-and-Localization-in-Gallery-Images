@@ -159,6 +159,58 @@ def _score_transcription(text: str, mean_conf: float) -> float:
     return mean_conf * float(np.log1p(alnum_chars))
 
 
+def _has_text_regions(gray_img: np.ndarray) -> bool:
+    """Fast (<20ms) OpenCV stroke/edge pre-check to skip OCR on blank or non-text photos."""
+    try:
+        if gray_img is None or gray_img.size == 0:
+            return False
+        h, w = gray_img.shape[:2]
+        max_side = max(h, w)
+        if max_side > 640:
+            sc = 640.0 / float(max_side)
+            small = cv2.resize(gray_img, (max(1, int(w * sc)), max(1, int(h * sc))), interpolation=cv2.INTER_AREA)
+        else:
+            small = gray_img
+        grad_x = cv2.Sobel(small, cv2.CV_16S, 1, 0, ksize=3)
+        abs_gx = cv2.convertScaleAbs(grad_x)
+        _, thresh = cv2.threshold(abs_gx, 45, 255, cv2.THRESH_BINARY)
+        edge_density = float(np.mean(thresh > 0))
+        if edge_density < 0.002:
+            return False
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 3))
+        closed = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel)
+        contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        text_clusters = 0
+        for cnt in contours:
+            _, _, cw, ch = cv2.boundingRect(cnt)
+            if cw >= 8 and ch >= 5 and (cw * ch) >= 40:
+                aspect = cw / float(max(1, ch))
+                if 0.2 <= aspect <= 15.0:
+                    text_clusters += 1
+                    if text_clusters >= 2:
+                        return True
+        return edge_density >= 0.015
+    except Exception:
+        return True
+
+
+def _estimate_orientation_is_rotated_90(gray_img: np.ndarray) -> bool:
+    """Lightweight (<15ms) projection-profile check: True if vertical text lines dominate horizontal."""
+    try:
+        h, w = gray_img.shape[:2]
+        if max(h, w) > 640:
+            sc = 640.0 / float(max(h, w))
+            small = cv2.resize(gray_img, (max(1, int(w * sc)), max(1, int(h * sc))), interpolation=cv2.INTER_AREA)
+        else:
+            small = gray_img
+        edges = cv2.Canny(small, 60, 180)
+        horz_var = float(np.var(np.mean(edges, axis=1)))
+        vert_var = float(np.var(np.mean(edges, axis=0)))
+        return vert_var > (horz_var * 1.35)
+    except Exception:
+        return False
+
+
 def _scale_for_ocr(gray_img: np.ndarray, max_dim: int = 1600) -> np.ndarray:
     """Resizes large images so max dimension is 1600px, speeding up CPU OCR by ~3-4x."""
     h, w = gray_img.shape[:2]
@@ -246,7 +298,7 @@ def extract_text_adaptive(
     H_orig, W_orig = img.shape[:2]
 
     # Step 1: Scale down huge camera photos for fast CPU processing (preserves aspect ratio)
-    max_dim = int(os.getenv("OCR_MAX_DIM", "1600"))
+    max_dim = int(os.getenv("OCR_MAX_DIM", "1024"))
     scale = float(max_dim) / max(H_orig, W_orig) if max(H_orig, W_orig) > max_dim else 1.0
     if scale < 1.0:
         scaled = cv2.resize(img, (int(W_orig * scale), int(H_orig * scale)), interpolation=cv2.INTER_AREA)
@@ -260,6 +312,23 @@ def extract_text_adaptive(
     else:
         scaled_gray = scaled.copy()
     quality_report = assess_image_quality(scaled_gray)
+
+    # Step 1A: Fast (<20ms) OpenCV text-region pre-check
+    if os.getenv("OCR_TEXT_PRECHECK", "1").strip().lower() not in ("0", "false", "no", "off"):
+        if not _has_text_regions(scaled_gray):
+            t_pre_total = time.perf_counter() - t_ocr_start
+            print(f"[Timing][OCR] total={t_pre_total:.3f}s (skipped non-text image via precheck)")
+            return {
+                "text": "",
+                "confidence": 0.0,
+                "word_boxes": [],
+                "image_width": W_orig,
+                "image_height": H_orig,
+                "quality": quality_report,
+                "preprocessing_applied": ["text_precheck_skipped_non_text"],
+                "pass_selected": "precheck_skip",
+                "scores": {"total_boxes": 0, "mean_confidence": 0.0},
+            }
 
     # Step 1B: Document 4-point Perspective Dewarping & Magic Color Shadow Removal
     preprocessing_applied = []
@@ -367,11 +436,18 @@ def extract_text_adaptive(
         best_ori_score = score_0 * 1.25 + 1.5  # Proportionate native upright bias
         best_boxes = boxes_0
 
-        alt_orientations = [
-            ("90_cw", cv2.rotate(scaled, cv2.ROTATE_90_CLOCKWISE)),
-            ("90_ccw", cv2.rotate(scaled, cv2.ROTATE_90_COUNTERCLOCKWISE)),
-            ("180", cv2.rotate(scaled, cv2.ROTATE_180)),
-        ]
+        is_rot_90 = _estimate_orientation_is_rotated_90(scaled_gray)
+        if is_rot_90:
+            alt_orientations = [
+                ("90_cw", cv2.rotate(scaled, cv2.ROTATE_90_CLOCKWISE)),
+                ("90_ccw", cv2.rotate(scaled, cv2.ROTATE_90_COUNTERCLOCKWISE)),
+            ]
+        elif len(boxes_0) == 0 and not fast_ocr_mode:
+            alt_orientations = [
+                ("180", cv2.rotate(scaled, cv2.ROTATE_180)),
+            ]
+        else:
+            alt_orientations = []
         for ori_name, ori_img in alt_orientations:
             cur_boxes = _extract_boxes_for_image(ori_img, ori_name)
             cur_score = _calc_orientation_score(cur_boxes)

@@ -280,71 +280,76 @@ class SyncWorkerManager:
             duplicate_match_type=dupe_match_type,
         )
 
-        # 9. Visual Region Indexing (runs before semantic index finalization)
-        t_clip_start = time.perf_counter()
-        try:
-            v_search = get_visual_search_engine()
-            v_search.index_document(job.image_id, job.safe_name, str(dest_path))
-        except Exception as e:
-            print(f"[SyncWorker Visual Indexing Note] {e}")
-        t_clip_s = time.perf_counter() - t_clip_start
-
-        # 10. Automatic Cross-Document Relationship Linking (safe & tenant-isolated)
-        try:
-            from app.linking import link_image
-            link_image(job.image_id, persist=True)
-        except Exception as link_err:
-            print(f"[SyncWorker Linking Note] {link_err}")
-
-        # 11. Mark completed and finalize Incremental Semantic Vector Embedding
-        t_emb_start = time.perf_counter()
+        # 8B. Stage 1 Complete: Mark document searchable immediately (QR + Stego + OCR + SQLite)
         database.update_image_indexing_status(job.image_id, "completed")
-        row = database.get_image_by_id(job.image_id)
-        if row:
-            append_single_embedding(row)
-        t_emb_s = time.perf_counter() - t_emb_start
+        t_stage1_s = time.perf_counter() - t_job_start
+        print(
+            f"[Timing][SyncWorker][Stage1] image_id={job.image_id} total={t_stage1_s:.2f}s ocr={t_ocr_s:.2f}s"
+        )
 
-        # 12. Lazy/Background BLIP Captioning (keeps indexing fast without blocking searchability)
-        t_blip_s = 0.0
-        if os.getenv("SYNC_BLIP_INLINE", "0") == "1":
-            t_blip_start = time.perf_counter()
+        # 9. Stage 2 (Background CLIP regions + Linking + FAISS/Embeddings + BLIP)
+        def _run_stage2(
+            img_id: int,
+            s_name: str,
+            path: Path,
+            qr_p: str,
+            stego_p: str,
+        ) -> None:
+            t_s2_start = time.perf_counter()
+            t_clip_s = 0.0
+            t_emb_s = 0.0
+            t_blip_s = 0.0
             try:
-                cap = generate_caption(dest_path)
+                t_c = time.perf_counter()
+                v_search = get_visual_search_engine()
+                v_search.index_document(img_id, s_name, str(path))
+                t_clip_s = time.perf_counter() - t_c
+            except Exception as e:
+                print(f"[SyncWorker Visual Indexing Note] {e}")
+
+            try:
+                from app.linking import link_image
+                link_image(img_id, persist=True)
+            except Exception as link_err:
+                print(f"[SyncWorker Linking Note] {link_err}")
+
+            try:
+                t_e = time.perf_counter()
+                row = database.get_image_by_id(img_id)
+                if row:
+                    append_single_embedding(row)
+                t_emb_s = time.perf_counter() - t_e
+            except Exception as emb_err:
+                print(f"[SyncWorker Embedding Note] {emb_err}")
+
+            try:
+                t_b = time.perf_counter()
+                cap = generate_caption(path)
                 if cap:
                     database.update_multimodal_payloads(
-                        image_id=job.image_id,
+                        image_id=img_id,
                         blip_caption=cap,
-                        qr_payload=qr_summary,
-                        stego_payload=stego_text,
+                        qr_payload=qr_p,
+                        stego_payload=stego_p,
                     )
+                t_blip_s = time.perf_counter() - t_b
             except Exception as e:
                 print(f"[SyncWorker BLIP Note] {e}")
-            t_blip_s = time.perf_counter() - t_blip_start
-        else:
-            def _lazy_blip(img_id: int, path: Path, qr_p: str, stego_p: str) -> None:
-                try:
-                    cap = generate_caption(path)
-                    if cap:
-                        database.update_multimodal_payloads(
-                            image_id=img_id,
-                            blip_caption=cap,
-                            qr_payload=qr_p,
-                            stego_payload=stego_p,
-                        )
-                except Exception as e:
-                    print(f"[SyncWorker Lazy BLIP Note] {e}")
 
+            t_s2_total = time.perf_counter() - t_s2_start
+            print(
+                f"[Timing][SyncWorker][Stage2] image_id={img_id} total={t_s2_total:.2f}s "
+                f"clip_regions={t_clip_s:.2f}s embeddings={t_emb_s:.2f}s blip={t_blip_s:.2f}s"
+            )
+
+        if os.getenv("SYNC_STAGE2_INLINE", "0") == "1":
+            _run_stage2(job.image_id, job.safe_name, dest_path, qr_summary, stego_text)
+        else:
             threading.Thread(
-                target=_lazy_blip,
-                args=(job.image_id, dest_path, qr_summary, stego_text),
+                target=_run_stage2,
+                args=(job.image_id, job.safe_name, dest_path, qr_summary, stego_text),
                 daemon=True,
             ).start()
-
-        t_total_s = time.perf_counter() - t_job_start
-        print(
-            f"[Timing][SyncWorker] image_id={job.image_id} total={t_total_s:.2f}s "
-            f"ocr={t_ocr_s:.2f}s blip={t_blip_s:.2f}s(bg) clip_regions={t_clip_s:.2f}s embeddings={t_emb_s:.2f}s"
-        )
 
 
 # Singleton instance
