@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional, Dict, List
 
-from fastapi import FastAPI, File, HTTPException, UploadFile, BackgroundTasks, Response, Request, Depends
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile, BackgroundTasks, Response, Request, Depends
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -521,8 +521,8 @@ def get_app_version():
             }
 
     stat = apk_path.stat()
-    version_name = "1.0.2"
-    version_code = 2
+    version_name = "1.0.3"
+    version_code = 3
     meta_file = apk_path.with_name("app_version.json")
     if meta_file.is_file():
         try:
@@ -543,8 +543,11 @@ def get_app_version():
 
 
 @app.post("/stego/decrypt")
-async def decrypt_stego_upload(file: UploadFile = File(...)):
-    """Server-side steganography extraction so decoder updates apply instantly without rebuilding the APK."""
+async def decrypt_stego_upload(
+    file: UploadFile = File(...),
+    fernet_key: Optional[str] = Form(None),
+):
+    """Server-side steganography extraction (supports DLS1, Fernet 'gAAAAA...', RGB/BGR LSB, PNG/JPEG metadata)."""
     raw = await file.read()
     if not raw:
         raise HTTPException(400, "Empty image file")
@@ -554,11 +557,36 @@ async def decrypt_stego_upload(file: UploadFile = File(...)):
     tmp_path = tmp_dir / f"stego_{uuid.uuid4().hex}{suffix}"
     try:
         tmp_path.write_bytes(raw)
-        extracted = extract_stego_text(tmp_path)
+        raw_extracted = extract_stego_text(tmp_path)
+        if not raw_extracted:
+            return {"found": False, "text": "", "format": "None"}
+
+        if raw_extracted.startswith("gAAAAA"):
+            if fernet_key and fernet_key.strip():
+                try:
+                    from app.steganography import decrypt_fernet_token
+                    decrypted = decrypt_fernet_token(raw_extracted, fernet_key)
+                    return {
+                        "found": True,
+                        "text": decrypted,
+                        "format": "Fernet Decrypted (LSB)",
+                    }
+                except Exception:
+                    return {
+                        "found": True,
+                        "text": raw_extracted,
+                        "format": "Fernet Token Found (Invalid Key — check key)",
+                    }
+            return {
+                "found": True,
+                "text": raw_extracted,
+                "format": "Fernet Token Found (Enter Fernet Key above to decrypt)",
+            }
+
         return {
-            "found": bool(extracted),
-            "text": extracted,
-            "format": "Server Stego Engine" if extracted else "None",
+            "found": True,
+            "text": raw_extracted,
+            "format": "Server Stego Engine",
         }
     finally:
         tmp_path.unlink(missing_ok=True)

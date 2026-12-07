@@ -83,6 +83,23 @@ def _extract_from_flat_stream(flat: np.ndarray) -> str:
         legacy_bits = (flat[:max_legacy_bits] & 1).astype(np.uint8)
         legacy_bytes = np.packbits(legacy_bits, bitorder=bitorder).tobytes()
 
+        # 3A. Fernet encrypted token (always starts with 'gAAAAA', URL-safe base64)
+        if legacy_bytes.startswith(b"gAAAAA"):
+            b64_chars = set(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-=")
+            end_f = 0
+            while end_f < len(legacy_bytes) and legacy_bytes[end_f] in b64_chars:
+                if legacy_bytes[end_f] == ord("="):
+                    # Include trailing '=' padding (max 2) then stop
+                    while end_f < len(legacy_bytes) and legacy_bytes[end_f] == ord("="):
+                        end_f += 1
+                    break
+                end_f += 1
+            if end_f >= 60:
+                # Trim to valid base64 multiple of 4 if no '=' padding was present
+                usable = end_f - (end_f % 4)
+                if usable >= 60:
+                    return legacy_bytes[:usable].decode("ascii", errors="ignore")
+
         null_idx = legacy_bytes.find(b"\x00")
         raw_slice = legacy_bytes[:null_idx] if null_idx != -1 else legacy_bytes
         try:
@@ -291,14 +308,25 @@ def _extract_file_metadata_stego(image_path: Path) -> str:
     return ""
 
 
-def extract_stego_text(image_input: Union[str, Path, np.ndarray]) -> str:
+def decrypt_fernet_token(token: str, fernet_key: str) -> str:
+    """Decrypts a Fernet token ('gAAAAA...') using the provided base64url Fernet key."""
+    from cryptography.fernet import Fernet
+    f = Fernet(fernet_key.strip().encode("utf-8"))
+    return f.decrypt(token.strip().encode("utf-8")).decode("utf-8")
+
+
+def extract_stego_text(
+    image_input: Union[str, Path, np.ndarray],
+    fernet_key: Optional[str] = None,
+) -> str:
     """
     Extracts hidden steganography payload from PNG, BMP, or JPEG images.
     Supports:
     1. Pixel LSBs (BGR, RGB, BGRA, RGBA, single-channel; MSB-first & LSB-first):
-       DLS1, 4-byte length prefix, 'len:payload', ED25519_SIG:/ZK_HMAC, and null/delimiter-terminated ASCII.
+       DLS1, Fernet ('gAAAAA...'), 4-byte length prefix, 'len:payload', ED25519_SIG:/ZK_HMAC, and null/delimiter-terminated ASCII.
     2. JPEG COM comments, EXIF UserComment/ImageDescription, and post-EOI trailers.
     3. PNG tEXt/iTXt/zTXt chunks.
+    If a Fernet token is extracted and fernet_key is provided, decrypts it automatically.
     Returns decoded text or "" if no valid payload is present.
     """
     try:
@@ -309,15 +337,22 @@ def extract_stego_text(image_input: Union[str, Path, np.ndarray]) -> str:
             p = None
             img = image_input
 
+        extracted = ""
         if img is not None and img.size > 0:
             for stream in _candidate_streams(img):
                 extracted = _extract_from_flat_stream(stream)
                 if extracted:
-                    return extracted
+                    break
 
-        if p is not None and p.is_file():
-            return _extract_file_metadata_stego(p)
-        return ""
+        if not extracted and p is not None and p.is_file():
+            extracted = _extract_file_metadata_stego(p)
+
+        if extracted and extracted.startswith("gAAAAA") and fernet_key and fernet_key.strip():
+            try:
+                return decrypt_fernet_token(extracted, fernet_key)
+            except Exception:
+                return extracted
+        return extracted
     except Exception:
         return ""
 

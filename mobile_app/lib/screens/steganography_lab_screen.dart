@@ -439,12 +439,19 @@ class SteganographyLabScreen extends StatefulWidget {
 }
 
 class _SteganographyLabScreenState extends State<SteganographyLabScreen> {
+  final TextEditingController _fernetKeyController = TextEditingController();
   Uint8List? _pickedEncryptedBytes;
   String? _pickedImageName;
   bool _decryptingPicked = false;
   bool? _pickedHasHiddenData;
   String? _pickedDecryptedText;
   String? _pickedFormat;
+
+  @override
+  void dispose() {
+    _fernetKeyController.dispose();
+    super.dispose();
+  }
 
   void _resetDemo() {
     setState(() {
@@ -454,6 +461,7 @@ class _SteganographyLabScreenState extends State<SteganographyLabScreen> {
       _pickedHasHiddenData = null;
       _pickedDecryptedText = null;
       _pickedFormat = null;
+      _fernetKeyController.clear();
     });
   }
 
@@ -514,6 +522,10 @@ class _SteganographyLabScreenState extends State<SteganographyLabScreen> {
         ..files.add(
           http.MultipartFile.fromBytes('file', bytes, filename: fileName),
         );
+      final keyText = _fernetKeyController.text.trim();
+      if (keyText.isNotEmpty) {
+        req.fields['fernet_key'] = keyText;
+      }
       final streamed = await req.send().timeout(const Duration(seconds: 8));
       final body = await streamed.stream.bytesToString();
       if (streamed.statusCode == 200) {
@@ -620,9 +632,22 @@ class _SteganographyLabScreenState extends State<SteganographyLabScreen> {
                     ),
                     const SizedBox(height: 6),
                     const Text(
-                      'Choose any PNG, JPG, JPEG, or BMP image from your device to inspect pixel LSBs, PNG tEXt chunks, and JPEG metadata/trailers.',
+                      'Choose any PNG, JPG, JPEG, or BMP image from your device to inspect pixel LSBs, Fernet tokens, PNG tEXt chunks, and JPEG metadata/trailers.',
                       style:
                           TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _fernetKeyController,
+                      decoration: InputDecoration(
+                        labelText: 'Fernet Key (optional)',
+                        hintText: 'Paste 44-char Fernet key if image is Fernet-encrypted',
+                        isDense: true,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      style: const TextStyle(fontSize: 12.5, fontFamily: 'monospace'),
                     ),
                     const SizedBox(height: 12),
                     SizedBox(
