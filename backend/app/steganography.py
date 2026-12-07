@@ -108,6 +108,26 @@ def _extract_from_flat_stream(flat: np.ndarray) -> str:
                 if usable >= min_tok_len:
                     return legacy_bytes[tok_pos : tok_pos + usable].decode("ascii", errors="ignore")
 
+        # 3B. Bit-level unaligned search for Fernet ('gAAAAA') in first 2048 bits
+        if bitorder == "big" and flat.size >= 512:
+            raw_bits_str = "".join("1" if b else "0" for b in (flat[: min(flat.size, 2048)] & 1))
+            g_bits = "011001110100000101000001010000010100000101000001"  # 'gAAAAA'
+            bit_idx = raw_bits_str.find(g_bits)
+            if bit_idx != -1:
+                aligned_bits = (flat[bit_idx : min(flat.size, bit_idx + 4096)] & 1).astype(np.uint8)
+                aligned_bytes = np.packbits(aligned_bits, bitorder="big").tobytes()
+                b64_chars = set(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-=")
+                end_b = 0
+                while end_b < len(aligned_bytes) and aligned_bytes[end_b] in b64_chars:
+                    if aligned_bytes[end_b] == ord("="):
+                        while end_b < len(aligned_bytes) and aligned_bytes[end_b] == ord("="):
+                            end_b += 1
+                        break
+                    end_b += 1
+                usable = end_b - (end_b % 4)
+                if usable >= 60:
+                    return aligned_bytes[:usable].decode("ascii", errors="ignore")
+
         null_idx = legacy_bytes.find(b"\x00")
         raw_slice = legacy_bytes[:null_idx] if null_idx != -1 else legacy_bytes
         try:
@@ -199,6 +219,8 @@ def _candidate_streams(img: np.ndarray):
         yield img[:, :, 0].reshape(-1)
         yield img[:, :, 1].reshape(-1)
         yield img[:, :, 2].reshape(-1)
+        yield img[::-1, :, [2, 1, 0]].reshape(-1)  # Bottom-up RGB
+        yield img.transpose(1, 0, 2)[:, :, [2, 1, 0]].reshape(-1)  # Column-major RGB
     elif channels == 4:
         yield img[:, :, :3].reshape(-1)  # BGR (3-ch)
         yield img[:, :, [2, 1, 0]].reshape(-1)  # RGB (3-ch)
