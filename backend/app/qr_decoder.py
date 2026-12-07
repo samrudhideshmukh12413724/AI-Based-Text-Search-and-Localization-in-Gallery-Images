@@ -445,6 +445,26 @@ def extract_qr_payloads(
         decoded_entries: List[Dict[str, Any]] = []  # List of {"payload": str, "points": np.ndarray}
         seen_payloads = set()
 
+        # Pass 0: High-accuracy ZXing-CPP decoder (handles stylized GPay/PhonePe/WhatsApp QRs)
+        try:
+            import zxingcpp
+            for zres in zxingcpp.read_barcodes(img):
+                val = str(getattr(zres, "text", "") or "").strip()
+                if val and val not in seen_payloads:
+                    pos = getattr(zres, "position", None)
+                    pts = None
+                    if pos is not None:
+                        pts = np.array([
+                            [pos.top_left.x, pos.top_left.y],
+                            [pos.top_right.x, pos.top_right.y],
+                            [pos.bottom_right.x, pos.bottom_right.y],
+                            [pos.bottom_left.x, pos.bottom_left.y],
+                        ], dtype=np.float32)
+                    seen_payloads.add(val)
+                    decoded_entries.append({"payload": val, "points": pts, "method": "zxingcpp"})
+        except Exception:
+            pass
+
         aruco_detector = _get_aruco_detector()
         standard_detector = cv2.QRCodeDetector()
 
