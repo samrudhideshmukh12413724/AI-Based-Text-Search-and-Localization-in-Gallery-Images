@@ -99,21 +99,10 @@ class LsbStegoDemoHelper {
     return utf8.decode(extractedBytes, allowMalformed: true).trim();
   }
 
-  /// Decodes raw PNG/BMP image bytes and extracts hidden LSB data.
+  /// Decodes raw PNG/BMP/JPEG/WebP image bytes and extracts hidden steganography data.
   static Future<({bool found, String text, String format})> decryptImageBytes(
     Uint8List imageBytes,
   ) async {
-    if (imageBytes.length >= 3 &&
-        imageBytes[0] == 0xFF &&
-        imageBytes[1] == 0xD8 &&
-        imageBytes[2] == 0xFF) {
-      return (
-        found: false,
-        text: '',
-        format: 'JPEG (lossy compression strips pixel LSBs; use original PNG)',
-      );
-    }
-
     if (imageBytes.length > _bmpHeaderSize &&
         imageBytes[0] == 0x42 &&
         imageBytes[1] == 0x4D) {
@@ -209,10 +198,72 @@ class LsbStegoDemoHelper {
         return (found: true, text: chunkText, format: 'PNG tEXt Metadata');
       }
 
+      final jpegText = _extractJpegHiddenText(imageBytes);
+      if (jpegText.isNotEmpty) {
+        return (found: true, text: jpegText, format: 'JPEG Metadata / Trailer');
+      }
+
       return (found: false, text: '', format: 'None');
     } catch (_) {
       return (found: false, text: '', format: 'Error');
     }
+  }
+
+  static String _extractJpegHiddenText(Uint8List bytes) {
+    if (bytes.length < 4 ||
+        bytes[0] != 0xFF ||
+        bytes[1] != 0xD8 ||
+        bytes[2] != 0xFF) {
+      return '';
+    }
+
+    // 1. Check JPEG COM (0xFFFE) comment segments
+    int i = 2;
+    while (i + 4 <= bytes.length) {
+      if (bytes[i] != 0xFF) break;
+      final marker = bytes[i + 1];
+      if (marker == 0xDA || marker == 0xD9) break; // SOS or EOI
+      if (marker == 0x00 || (marker >= 0xD0 && marker <= 0xD7)) {
+        i += 2;
+        continue;
+      }
+      final segLen = (bytes[i + 2] << 8) | bytes[i + 3];
+      if (segLen < 2 || i + 2 + segLen > bytes.length) break;
+      if (marker == 0xFE && segLen > 2) {
+        final commentBytes = bytes.sublist(i + 4, i + 2 + segLen);
+        final text = utf8
+            .decode(commentBytes, allowMalformed: true)
+            .replaceAll('\x00', '')
+            .trim();
+        if (text.length >= 4 &&
+            RegExp(r'[A-Za-z0-9]').hasMatch(text) &&
+            !text.toLowerCase().startsWith('crea') &&
+            !text.toLowerCase().contains('lavc')) {
+          return text;
+        }
+      }
+      i += 2 + segLen;
+    }
+
+    // 2. Check bytes appended after JPEG EOI (0xFFD9)
+    for (int j = bytes.length - 2; j >= 2; j--) {
+      if (bytes[j] == 0xFF && bytes[j + 1] == 0xD9) {
+        if (j + 2 < bytes.length) {
+          final trailer = bytes.sublist(j + 2);
+          final printable = trailer
+              .where((b) => (b >= 32 && b <= 126) || b == 9 || b == 10 || b == 13)
+              .toList();
+          if (printable.length >= 4 && printable.length >= trailer.length ~/ 2) {
+            final text = ascii.decode(printable, allowInvalid: true).trim();
+            if (text.length >= 4 && RegExp(r'[A-Za-z0-9]').hasMatch(text)) {
+              return text;
+            }
+          }
+        }
+        break;
+      }
+    }
+    return '';
   }
 
   static String _extractPngTextChunk(Uint8List bytes) {
@@ -534,7 +585,7 @@ class _SteganographyLabScreenState extends State<SteganographyLabScreen> {
                     ),
                     const SizedBox(height: 6),
                     const Text(
-                      'Choose a lossless PNG file from your device (avoid JPEG/WhatsApp-compressed images, which strip LSB bits).',
+                      'Choose any PNG, JPG, JPEG, or BMP image from your device to inspect pixel LSBs, PNG tEXt chunks, and JPEG metadata/trailers.',
                       style:
                           TextStyle(fontSize: 12, color: AppTheme.textSecondary),
                     ),
@@ -546,7 +597,7 @@ class _SteganographyLabScreenState extends State<SteganographyLabScreen> {
                             _decryptingPicked ? null : _pickAndDecryptImage,
                         icon:
                             const Icon(Icons.image_search_rounded, size: 18),
-                        label: const Text('Pick Encrypted Image (PNG)'),
+                        label: const Text('Pick Encrypted Image (PNG / JPG / JPEG)'),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: AppTheme.primary,
                           foregroundColor: Colors.white,

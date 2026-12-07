@@ -26,7 +26,7 @@ void main() {
     );
 
     expect(find.text('Steganography Lab'), findsOneWidget);
-    expect(find.text('Pick Encrypted Image (PNG)'), findsOneWidget);
+    expect(find.text('Pick Encrypted Image (PNG / JPG / JPEG)'), findsOneWidget);
     expect(find.text('Hide Message in Sample Image'), findsNothing);
     expect(find.text('Hello, teacher!'), findsNothing);
   });
