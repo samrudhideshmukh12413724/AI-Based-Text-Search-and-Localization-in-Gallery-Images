@@ -26,11 +26,17 @@ from app.ocr.preprocessing import (
 from PIL import Image, ImageOps
 
 _readers: Dict[tuple, easyocr.Reader] = {}
+_loaded_ocr_languages: List[str] = []
+
+
+def get_loaded_ocr_languages() -> List[str]:
+    """Returns the languages loaded by the active EasyOCR reader."""
+    return list(_loaded_ocr_languages)
 
 
 def get_ocr_reader(languages: Optional[List[str]] = None) -> easyocr.Reader:
     """Singleton getter for EasyOCR Reader with multi-language caching (English, Hindi, Marathi)."""
-    global _readers
+    global _readers, _loaded_ocr_languages
     target_langs = tuple(sorted(languages)) if languages else ("en", "hi", "mr")
     if target_langs not in _readers:
         download_enabled = os.getenv("DOCULENS_OFFLINE_DEMO") != "1"
@@ -41,10 +47,12 @@ def get_ocr_reader(languages: Optional[List[str]] = None) -> easyocr.Reader:
                 verbose=False,
                 download_enabled=download_enabled,
             )
+            _loaded_ocr_languages = list(target_langs)
+            print(f"[OCR Engine] Loaded OCR reader languages: {_loaded_ocr_languages}")
         except Exception as exc:
             print(
                 f"[OCR Engine] Reader initialization for {','.join(target_langs)} "
-                f"failed ({type(exc).__name__}); falling back to English/Marathi."
+                f"failed ({type(exc).__name__}: {exc}); falling back to English/Marathi."
             )
             try:
                 _readers[target_langs] = easyocr.Reader(
@@ -53,10 +61,12 @@ def get_ocr_reader(languages: Optional[List[str]] = None) -> easyocr.Reader:
                     verbose=False,
                     download_enabled=download_enabled,
                 )
+                _loaded_ocr_languages = ["en", "mr"]
+                print(f"[OCR Engine] Loaded fallback OCR reader languages: {_loaded_ocr_languages}")
             except Exception as fallback_exc:
                 print(
                     f"[OCR Engine] English/Marathi reader initialization failed "
-                    f"({type(fallback_exc).__name__}); falling back to English only."
+                    f"({type(fallback_exc).__name__}: {fallback_exc}); falling back to English only."
                 )
                 _readers[target_langs] = easyocr.Reader(
                     ["en"],
@@ -64,6 +74,8 @@ def get_ocr_reader(languages: Optional[List[str]] = None) -> easyocr.Reader:
                     verbose=False,
                     download_enabled=download_enabled,
                 )
+                _loaded_ocr_languages = ["en"]
+                print(f"[OCR Engine] Loaded fallback OCR reader languages: {_loaded_ocr_languages}")
     return _readers[target_langs]
 
 
@@ -442,6 +454,46 @@ def extract_text_adaptive(
             print(f"[OCR Engine] Marathi scan note: {mr_err}")
         t_marathi = time.perf_counter() - t_mr_start
 
+    # Devanagari-only refinement pass: for Devanagari documents only, run ["hi", "mr"]
+    # and keep its Devanagari boxes only if average confidence is higher.
+    if devanagari_boxes or (should_run_marathi and len(devanagari_boxes) >= 1):
+        try:
+            t_dev_start = time.perf_counter()
+            reader_dev = get_ocr_reader(["hi", "mr"])
+            with torch.inference_mode():
+                raw_dev = reader_dev.readtext(
+                    scaled,
+                    text_threshold=0.35,
+                    low_text=0.20,
+                    link_threshold=0.30,
+                    slope_ths=0.35,
+                )
+            dev_new_boxes = []
+            for item in raw_dev:
+                if len(item) < 3:
+                    continue
+                poly_pts, text_val, conf = item
+                clean_text = str(text_val).strip().translate(DEVANAGARI_DIGITS_MAP)
+                if not clean_text or float(conf) < 0.20:
+                    continue
+                if is_devanagari(clean_text):
+                    pts = np.array(poly_pts, dtype=np.float32)
+                    dev_new_boxes.append({
+                        "text": clean_text,
+                        "confidence": round(float(conf), 3),
+                        "bbox": _project_poly_to_orig_bbox(pts, "0"),
+                        "orientation": "0_dev",
+                    })
+            if dev_new_boxes:
+                old_dev_conf = float(np.mean([float(b.get("confidence", 0.0)) for b in devanagari_boxes])) if devanagari_boxes else 0.0
+                new_dev_conf = float(np.mean([float(b.get("confidence", 0.0)) for b in dev_new_boxes]))
+                if new_dev_conf > old_dev_conf:
+                    all_raw_boxes = [b for b in all_raw_boxes if not is_devanagari(b.get("text", ""))] + dev_new_boxes
+                    preprocessing_applied.append("devanagari_hi_mr_pass")
+            t_marathi += time.perf_counter() - t_dev_start
+        except Exception as dev_err:
+            print(f"[OCR Engine] Devanagari ['hi','mr'] pass note: {dev_err}")
+
     # 4. Handwriting & Signature Recognition Pass:
     # If the document has sparse printed text (< 12 words) or contains handwriting / signatures,
     # apply stroke-preserving ink enhancement and handwriting-profile OCR.
@@ -512,9 +564,12 @@ def extract_text_adaptive(
                 or float(b.get("confidence", 0.0)) < 0.45
             )
             is_handwritten = (
-                avg_conf < 0.5
-                or len(valid_hw_words) < 8
-                or short_or_garbled > (len(merged_boxes) * 0.5)
+                not devanagari_boxes
+                and (
+                    avg_conf < 0.5
+                    or len(valid_hw_words) < 8
+                    or short_or_garbled > (len(merged_boxes) * 0.5)
+                )
             )
             if is_handwritten:
                 from app.ocr.handwriting import get_trocr_recognizer

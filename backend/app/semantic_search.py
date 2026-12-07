@@ -167,21 +167,35 @@ def _atomic_write_faiss(idx: Any) -> None:
 
 
 def get_embedding_model() -> SentenceTransformer:
-    """Lazy-load the SentenceTransformer model singleton with local cache snapshot support."""
+    """
+    Lazy-load the SentenceTransformer model singleton with local cache snapshot support.
+    When USE_MULTILINGUAL_EMBEDDINGS=true, loads paraphrase-multilingual-MiniLM-L12-v2
+    (384-dim) instead of all-MiniLM-L6-v2.
+    Note: switching models requires rebuilding the FAISS index (semantic_faiss.index / embeddings.pkl).
+    """
     global _model
     if _model is None:
-        snapshots = list(Path.home().glob(".cache/huggingface/hub/models--sentence-transformers--all-MiniLM-L6-v2/snapshots/*"))
-        if snapshots:
-            try:
-                _model = SentenceTransformer(str(snapshots[0]))
-                return _model
-            except Exception:
-                pass
+        use_multi = os.getenv("USE_MULTILINGUAL_EMBEDDINGS", "false").strip().lower() in (
+            "1", "true", "yes", "on"
+        )
+        model_id = (
+            "paraphrase-multilingual-MiniLM-L12-v2"
+            if use_multi
+            else "all-MiniLM-L6-v2"
+        )
+        if not use_multi:
+            snapshots = list(Path.home().glob(".cache/huggingface/hub/models--sentence-transformers--all-MiniLM-L6-v2/snapshots/*"))
+            if snapshots:
+                try:
+                    _model = SentenceTransformer(str(snapshots[0]))
+                    return _model
+                except Exception:
+                    pass
 
         try:
-            _model = SentenceTransformer("all-MiniLM-L6-v2", local_files_only=True)
+            _model = SentenceTransformer(model_id, local_files_only=True)
         except Exception:
-            _model = SentenceTransformer("all-MiniLM-L6-v2")
+            _model = SentenceTransformer(model_id)
     return _model
 
 

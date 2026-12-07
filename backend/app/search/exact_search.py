@@ -5,6 +5,7 @@ prefix matching to eliminate false substring hits (e.g. 'cat' in 'category').
 """
 
 import re
+import unicodedata
 from typing import List, Dict, Any, Optional
 
 from app import database
@@ -61,10 +62,17 @@ def compute_subword_ngram_similarity(word1: str, word2: str, n_min: int = 2, n_m
     return round(float(dice_sim), 4)
 
 
+def normalize_text(text: str) -> str:
+    """Unicode NFC normalization plus removal of zero-width joiners (U+200C/U+200D) for search."""
+    if not text:
+        return ""
+    return unicodedata.normalize("NFC", text).replace("\u200c", "").replace("\u200d", "")
+
+
 def tokenize(text: str) -> List[str]:
     """Tokenizes text into lowercase words supporting Latin, digits, and Devanagari, filtering stopwords."""
     from urllib.parse import unquote
-    clean = unquote(text).replace("%20", " ")
+    clean = normalize_text(unquote(text).replace("%20", " "))
     return [
         w.lower()
         for w in re.findall(r"[a-zA-Z0-9\u0900-\u097F]+", clean)
@@ -78,9 +86,9 @@ def compute_exact_score(query: str, text: str, filename: str) -> float:
     Handles handwriting errors, numeric queries, QR codes, and partial words.
     """
     from urllib.parse import unquote
-    q = query.lower().strip()
-    clean_fn = re.sub(r'([a-z])([A-Z])', r'\1 \2', filename).replace("_", " ").replace("-", " ")
-    clean_text = unquote(text).replace("_", " ").replace("-", " ").replace("%20", " ")
+    q = normalize_text(query).lower().strip()
+    clean_fn = normalize_text(re.sub(r'([a-z])([A-Z])', r'\1 \2', filename).replace("_", " ").replace("-", " "))
+    clean_text = normalize_text(unquote(text).replace("_", " ").replace("-", " ").replace("%20", " "))
     full_text = f"{clean_fn} {clean_text}".lower()
 
     # Exact phrase matches must respect token boundaries; compound OCR recovery

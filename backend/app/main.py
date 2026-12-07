@@ -308,16 +308,23 @@ def on_startup() -> None:
 def health_check():
     """Health check endpoint for Docker, Kubernetes, and CI/CD probes."""
     trocr_loaded = False
+    ocr_languages: list[str] = []
     try:
         from app.ocr import handwriting as _hw
         trocr_loaded = bool(_hw._trocr_instance and _hw._trocr_instance._available)
     except Exception:
         trocr_loaded = False
+    try:
+        from app.ocr.ocr_engine import get_loaded_ocr_languages
+        ocr_languages = get_loaded_ocr_languages()
+    except Exception:
+        ocr_languages = []
     return {
         "status": "ok",
         "service": "AI Document & Image Search",
         "cloud_ready": True,
         "trocr_loaded": trocr_loaded,
+        "ocr_languages": ocr_languages,
     }
 
 

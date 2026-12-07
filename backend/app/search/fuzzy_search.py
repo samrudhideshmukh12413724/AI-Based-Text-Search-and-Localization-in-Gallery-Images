@@ -9,7 +9,7 @@ import difflib
 import functools
 from typing import List, Dict, Any, Tuple, Optional
 from app import database
-from app.search.exact_search import tokenize, STOPWORDS
+from app.search.exact_search import tokenize, normalize_text, STOPWORDS
 
 
 def damerau_levenshtein_distance(s1: str, s2: str) -> int:
@@ -132,7 +132,7 @@ def fuzzy_search(query: str, min_score: float = 0.65, user_id: Optional[int] = N
     """
     Searches tenant-scoped stored images for approximate/fuzzy matches to the query.
     """
-    cleaned = query.strip()
+    cleaned = normalize_text(query.strip())
     if not cleaned:
         return []
 
@@ -167,7 +167,7 @@ def fuzzy_search(query: str, min_score: float = 0.65, user_id: Optional[int] = N
             cat_str = str(row.get("category", ""))
             searchable_text = f"{row.get('extracted_text', '')} {row.get('cleaned_text', '')} {row.get('blip_caption', '')} {row.get('qr_payload', '')} {row.get('stego_payload', '')} {urls_str} {vis_str} {cat_str}".strip()
 
-        score = compute_fuzzy_score(cleaned, searchable_text, row["image_name"])
+        score = compute_fuzzy_score(cleaned, normalize_text(searchable_text), row["image_name"])
         if score >= min_score:
             ocr_conf = float(row.get("ocr_confidence", 0.85) or 0.85)
             # Confidence weighting: high-confidence OCR text is prioritized over noisy text
