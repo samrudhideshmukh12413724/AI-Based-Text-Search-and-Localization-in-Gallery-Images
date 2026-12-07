@@ -561,32 +561,12 @@ async def decrypt_stego_upload(
         if not raw_extracted:
             return {"found": False, "text": "", "format": "None"}
 
-        if raw_extracted.startswith("gAAAAA"):
-            if fernet_key and fernet_key.strip():
-                try:
-                    from app.steganography import decrypt_fernet_token
-                    decrypted = decrypt_fernet_token(raw_extracted, fernet_key)
-                    return {
-                        "found": True,
-                        "text": decrypted,
-                        "format": "Fernet Decrypted (LSB)",
-                    }
-                except Exception:
-                    return {
-                        "found": True,
-                        "text": raw_extracted,
-                        "format": "Fernet Token Found (Invalid Key — check key)",
-                    }
-            return {
-                "found": True,
-                "text": raw_extracted,
-                "format": "Fernet Token Found (Enter Fernet Key above to decrypt)",
-            }
-
+        from app.steganography import decrypt_stego_payload
+        decoded_text, fmt_label = decrypt_stego_payload(raw_extracted, fernet_key)
         return {
             "found": True,
-            "text": raw_extracted,
-            "format": "Server Stego Engine",
+            "text": decoded_text,
+            "format": fmt_label,
         }
     finally:
         tmp_path.unlink(missing_ok=True)

@@ -83,21 +83,20 @@ def _extract_from_flat_stream(flat: np.ndarray) -> str:
         legacy_bits = (flat[:max_legacy_bits] & 1).astype(np.uint8)
         legacy_bytes = np.packbits(legacy_bits, bitorder=bitorder).tobytes()
 
-        # 3A. Fernet encrypted token (always starts with 'gAAAAA', URL-safe base64)
-        if legacy_bytes.startswith(b"gAAAAA"):
-            b64_chars = set(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-=")
+        # 3A. Fernet ('gAAAAA...') or OpenSSL/CryptoJS AES ('U2FsdGVkX1') base64 token
+        if legacy_bytes.startswith((b"gAAAAA", b"U2FsdGVkX1")):
+            b64_chars = set(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_-")
             end_f = 0
             while end_f < len(legacy_bytes) and legacy_bytes[end_f] in b64_chars:
                 if legacy_bytes[end_f] == ord("="):
-                    # Include trailing '=' padding (max 2) then stop
                     while end_f < len(legacy_bytes) and legacy_bytes[end_f] == ord("="):
                         end_f += 1
                     break
                 end_f += 1
-            if end_f >= 60:
-                # Trim to valid base64 multiple of 4 if no '=' padding was present
+            min_tok_len = 24 if legacy_bytes.startswith(b"U2FsdGVkX1") else 60
+            if end_f >= min_tok_len:
                 usable = end_f - (end_f % 4)
-                if usable >= 60:
+                if usable >= min_tok_len:
                     return legacy_bytes[:usable].decode("ascii", errors="ignore")
 
         null_idx = legacy_bytes.find(b"\x00")
@@ -309,10 +308,114 @@ def _extract_file_metadata_stego(image_path: Path) -> str:
 
 
 def decrypt_fernet_token(token: str, fernet_key: str) -> str:
-    """Decrypts a Fernet token ('gAAAAA...') using the provided base64url Fernet key."""
+    """Decrypts a Fernet token ('gAAAAA...') using a raw Fernet key or password-derived Fernet key."""
+    import base64
     from cryptography.fernet import Fernet
-    f = Fernet(fernet_key.strip().encode("utf-8"))
-    return f.decrypt(token.strip().encode("utf-8")).decode("utf-8")
+
+    key_or_pass = fernet_key.strip()
+    tok_bytes = token.strip().encode("utf-8")
+
+    candidate_keys = [key_or_pass.encode("utf-8")]
+    # Derive Fernet key from plain password via SHA-256 and common PBKDF2 salts
+    candidate_keys.append(base64.urlsafe_b64encode(hashlib.sha256(key_or_pass.encode("utf-8")).digest()))
+    for salt in (b"", b"salt", b"doculens", b"stego"):
+        dk = hashlib.pbkdf2_hmac("sha256", key_or_pass.encode("utf-8"), salt, 100_000, dklen=32)
+        candidate_keys.append(base64.urlsafe_b64encode(dk))
+
+    last_err: Optional[Exception] = None
+    for k in candidate_keys:
+        try:
+            return Fernet(k).decrypt(tok_bytes).decode("utf-8")
+        except Exception as exc:
+            last_err = exc
+    raise ValueError(f"Unable to decrypt Fernet token with provided key/password: {last_err}")
+
+
+def decrypt_openssl_aes(b64_token: str, password: str) -> str:
+    """Decrypts OpenSSL / CryptoJS 'Salted__' ('U2FsdGVkX1...') AES-256-CBC base64 payloads."""
+    import base64
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    from cryptography.hazmat.primitives import padding
+
+    raw = base64.b64decode(b64_token.strip())
+    if not raw.startswith(b"Salted__") or len(raw) < 24:
+        raise ValueError("Not an OpenSSL Salted__ AES payload")
+    salt = raw[8:16]
+    ciphertext = raw[16:]
+    pw = password.encode("utf-8")
+
+    # EVP_BytesToKey (MD5) for 32-byte key + 16-byte IV
+    d = b""
+    prev = b""
+    while len(d) < 48:
+        prev = hashlib.md5(prev + pw + salt).digest()
+        d += prev
+    key, iv = d[:32], d[32:48]
+
+    cipher = Cipher(algorithms.AES(key), modes.CBC(iv))
+    dec = cipher.decryptor()
+    padded = dec.update(ciphertext) + dec.finalize()
+    unpadder = padding.PKCS7(128).unpadder()
+    plain = unpadder.update(padded) + unpadder.finalize()
+    return plain.decode("utf-8")
+
+
+def decrypt_stego_payload(extracted: str, password_or_key: Optional[str] = None) -> tuple[str, str]:
+    """
+    Attempts to decrypt an extracted stego payload using all supported encryption schemes:
+    1. Fernet ('gAAAAA...') with raw Fernet key or SHA256/PBKDF2 password derivation
+    2. OpenSSL / CryptoJS AES-256-CBC ('U2FsdGVkX1...') with password
+    3. XOR cipher with password (on plain or base64 text)
+    4. Plain Base64 decoding (when extracted text is valid base64 of printable UTF-8)
+    Returns (plaintext_or_token, format_label).
+    """
+    import base64
+
+    val = (extracted or "").strip()
+    if not val:
+        return "", "None"
+
+    pwd = (password_or_key or "").strip()
+
+    if val.startswith("gAAAAA"):
+        if pwd:
+            try:
+                return decrypt_fernet_token(val, pwd), "Fernet Decrypted"
+            except Exception:
+                return val, "Fernet Token Found (Invalid Key/Password)"
+        return val, "Fernet Token Found (Enter Key/Password to decrypt)"
+
+    if val.startswith("U2FsdGVkX1"):
+        if pwd:
+            try:
+                return decrypt_openssl_aes(val, pwd), "AES-256-CBC (OpenSSL/CryptoJS) Decrypted"
+            except Exception:
+                return val, "AES Encrypted Token Found (Invalid Password)"
+        return val, "AES Encrypted Token Found (Enter Password to decrypt)"
+
+    # Optional XOR decryption if password is supplied
+    if pwd:
+        try:
+            raw_bytes = base64.b64decode(val, validate=True) if len(val) % 4 == 0 else val.encode("utf-8")
+            pw_bytes = pwd.encode("utf-8")
+            xored = bytes(b ^ pw_bytes[i % len(pw_bytes)] for i, b in enumerate(raw_bytes))
+            if all((32 <= b <= 126) or b in (9, 10, 13) for b in xored):
+                decoded = xored.decode("utf-8", errors="ignore").strip()
+                if len(decoded) >= 4 and any(c.isalnum() for c in decoded):
+                    return decoded, "XOR Decrypted"
+        except Exception:
+            pass
+
+    # Auto-decode Base64 if it cleanly yields readable ASCII/UTF-8 text
+    if len(val) >= 8 and len(val) % 4 == 0 and all(c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=" for c in val):
+        try:
+            b64_out = base64.b64decode(val, validate=True).decode("utf-8")
+            if len(b64_out.strip()) >= 4 and all(32 <= ord(c) <= 126 or c in "\t\n\r" for c in b64_out):
+                return b64_out.strip(), "Base64 + LSB Decoded"
+        except Exception:
+            pass
+
+    return val, "Server Stego Engine"
 
 
 def extract_stego_text(
