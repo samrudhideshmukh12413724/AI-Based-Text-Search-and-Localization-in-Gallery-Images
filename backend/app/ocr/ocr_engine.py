@@ -9,6 +9,7 @@ word-level bounding boxes and diagnostic metadata.
 from pathlib import Path
 from typing import Union, List, Dict, Any, Optional
 import os
+import time
 import cv2
 import easyocr
 import numpy as np
@@ -228,6 +229,7 @@ def extract_text_adaptive(
     from difflib import SequenceMatcher
     from app.translation import is_devanagari
 
+    t_ocr_start = time.perf_counter()
     img = _load_image(image_input)
     H_orig, W_orig = img.shape[:2]
 
@@ -329,19 +331,23 @@ def extract_text_adaptive(
         return (conf_sum * 1.0) + (alnum_count * 0.5) + (valid_words * 1.0)
 
     # 1. Native 0° Pass
+    t0 = time.perf_counter()
     boxes_0 = _extract_boxes_for_image(scaled, "0")
+    t_pass0 = time.perf_counter() - t0
     score_0 = _calc_orientation_score(boxes_0)
     valid_words_0 = [b["text"] for b in boxes_0 if len(b["text"]) >= 2 and any(c.isalnum() for c in b["text"])]
 
+    t_orient = 0.0
     # 2. Fast Orientation Decision:
     # If 0° detected at least 4 valid words with strong alphanumeric density (score >= 12.0),
     # the document is already upright (e.g. PAN card, ID, receipt, invoice).
     # Accept 0° immediately for a 4x-10x ingestion speedup.
     # Only evaluate alternative rotations if 0° detected sparse/unconfident text.
-    if len(valid_words_0) >= 4 and score_0 >= 12.0:
+    if (len(valid_words_0) >= 5) or (len(valid_words_0) >= 4 and score_0 >= 12.0):
         all_raw_boxes = boxes_0
         preprocessing_applied.append("orientation_0_confident")
     else:
+        t_ori_start = time.perf_counter()
         preprocessing_applied.append("multi_orientation_evaluation")
         best_ori_name = "0"
         best_ori_score = score_0 * 1.25 + 1.5  # Proportionate native upright bias
@@ -392,6 +398,7 @@ def extract_text_adaptive(
             if restored_score > best_ori_score:
                 all_raw_boxes = restored_boxes
                 preprocessing_applied.append("paper3_ring_growing_stroke_restoration")
+        t_orient = time.perf_counter() - t_ori_start
 
 
     # Multilingual Marathi Handling:
@@ -402,7 +409,9 @@ def extract_text_adaptive(
     devanagari_boxes = [b for b in all_raw_boxes if is_devanagari(b["text"]) and len(b["text"].strip()) >= 3]
     should_run_marathi = use_mr or len(devanagari_boxes) >= 3
 
+    t_marathi = 0.0
     if should_run_marathi and not use_mr:
+        t_mr_start = time.perf_counter()
         try:
             reader_mr = get_ocr_reader(["en", "mr"])
             with torch.inference_mode():
@@ -431,12 +440,15 @@ def extract_text_adaptive(
             preprocessing_applied.append("marathi_scan")
         except Exception as mr_err:
             print(f"[OCR Engine] Marathi scan note: {mr_err}")
+        t_marathi = time.perf_counter() - t_mr_start
 
     # 4. Handwriting & Signature Recognition Pass:
     # If the document has sparse printed text (< 12 words) or contains handwriting / signatures,
     # apply stroke-preserving ink enhancement and handwriting-profile OCR.
+    t_hw = 0.0
     valid_words = [b["text"] for b in all_raw_boxes if len(b["text"]) >= 2 and any(c.isalnum() for c in b["text"])]
-    if len(valid_words) < 3 or (quality_report.get("is_low_contrast") and len(valid_words) < 8):
+    if len(valid_words) < 3 or (quality_report.get("is_low_contrast") and len(valid_words) < 5):
+        t_hw_start = time.perf_counter()
         try:
             from app.ocr.handwriting import enhance_handwritten_ink, read_handwriting_with_easyocr
             hw_canvas = enhance_handwritten_ink(scaled)
@@ -460,6 +472,7 @@ def extract_text_adaptive(
                 preprocessing_applied.append("handwriting_ink_enhancement")
         except Exception as hw_err:
             print(f"[OCR Engine] Handwriting pass note: {hw_err}")
+        t_hw = time.perf_counter() - t_hw_start
 
     # Deduplicate overlapping boxes: only drop if bounding boxes overlap AND text is same/similar
     all_raw_boxes.sort(key=lambda b: -b["confidence"])
@@ -581,6 +594,12 @@ def extract_text_adaptive(
     text_lines = [b["text"] for b in merged_boxes]
     full_text = "\n".join(text_lines)
     mean_conf = float(np.mean([b["confidence"] for b in merged_boxes])) if merged_boxes else 0.0
+
+    t_ocr_total = time.perf_counter() - t_ocr_start
+    print(
+        f"[Timing][OCR] total={t_ocr_total:.2f}s pass0={t_pass0:.2f}s "
+        f"orient={t_orient:.2f}s marathi={t_marathi:.2f}s hw={t_hw:.2f}s"
+    )
 
     return {
         "text": full_text,

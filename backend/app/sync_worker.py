@@ -14,9 +14,11 @@ Features:
 """
 
 import itertools
+import os
 import queue
 import re
 import threading
+import time
 import traceback
 from dataclasses import dataclass
 from pathlib import Path
@@ -183,6 +185,7 @@ class SyncWorkerManager:
                 self._queue.task_done()
 
     def _process_single_job(self, job: SyncJob):
+        t_job_start = time.perf_counter()
         dest_path = job.dest_path
         if not dest_path.exists():
             print(f"[SyncWorker] Destination file {dest_path} not found on disk, skipping.")
@@ -202,6 +205,7 @@ class SyncWorkerManager:
         stego_text = extract_stego_text(dest_path)
 
         # 3. EasyOCR Multi-Orientation Adaptive Text Extraction (Phase 1 & 2)
+        t_ocr_start = time.perf_counter()
         try:
             ocr_res = extract_text_adaptive(dest_path)
             text = ocr_res.get("text", "")
@@ -210,6 +214,7 @@ class SyncWorkerManager:
             print(f"[SyncWorker OCR Exception] {ocr_err}")
             text = "(no text detected)"
             word_boxes = []
+        t_ocr_s = time.perf_counter() - t_ocr_start
 
         if not text.strip():
             text = "(no text detected)"
@@ -275,24 +280,14 @@ class SyncWorkerManager:
             duplicate_match_type=dupe_match_type,
         )
 
-        # 9. BLIP Caption & Visual Region Indexing (runs before semantic index finalization)
-        try:
-            cap = generate_caption(dest_path)
-            if cap:
-                database.update_multimodal_payloads(
-                    image_id=job.image_id,
-                    blip_caption=cap,
-                    qr_payload=qr_summary,
-                    stego_payload=stego_text,
-                )
-        except Exception as e:
-            print(f"[SyncWorker BLIP Note] {e}")
-
+        # 9. Visual Region Indexing (runs before semantic index finalization)
+        t_clip_start = time.perf_counter()
         try:
             v_search = get_visual_search_engine()
             v_search.index_document(job.image_id, job.safe_name, str(dest_path))
         except Exception as e:
             print(f"[SyncWorker Visual Indexing Note] {e}")
+        t_clip_s = time.perf_counter() - t_clip_start
 
         # 10. Automatic Cross-Document Relationship Linking (safe & tenant-isolated)
         try:
@@ -302,10 +297,54 @@ class SyncWorkerManager:
             print(f"[SyncWorker Linking Note] {link_err}")
 
         # 11. Mark completed and finalize Incremental Semantic Vector Embedding
+        t_emb_start = time.perf_counter()
         database.update_image_indexing_status(job.image_id, "completed")
         row = database.get_image_by_id(job.image_id)
         if row:
             append_single_embedding(row)
+        t_emb_s = time.perf_counter() - t_emb_start
+
+        # 12. Lazy/Background BLIP Captioning (keeps indexing fast without blocking searchability)
+        t_blip_s = 0.0
+        if os.getenv("SYNC_BLIP_INLINE", "0") == "1":
+            t_blip_start = time.perf_counter()
+            try:
+                cap = generate_caption(dest_path)
+                if cap:
+                    database.update_multimodal_payloads(
+                        image_id=job.image_id,
+                        blip_caption=cap,
+                        qr_payload=qr_summary,
+                        stego_payload=stego_text,
+                    )
+            except Exception as e:
+                print(f"[SyncWorker BLIP Note] {e}")
+            t_blip_s = time.perf_counter() - t_blip_start
+        else:
+            def _lazy_blip(img_id: int, path: Path, qr_p: str, stego_p: str) -> None:
+                try:
+                    cap = generate_caption(path)
+                    if cap:
+                        database.update_multimodal_payloads(
+                            image_id=img_id,
+                            blip_caption=cap,
+                            qr_payload=qr_p,
+                            stego_payload=stego_p,
+                        )
+                except Exception as e:
+                    print(f"[SyncWorker Lazy BLIP Note] {e}")
+
+            threading.Thread(
+                target=_lazy_blip,
+                args=(job.image_id, dest_path, qr_summary, stego_text),
+                daemon=True,
+            ).start()
+
+        t_total_s = time.perf_counter() - t_job_start
+        print(
+            f"[Timing][SyncWorker] image_id={job.image_id} total={t_total_s:.2f}s "
+            f"ocr={t_ocr_s:.2f}s blip={t_blip_s:.2f}s(bg) clip_regions={t_clip_s:.2f}s embeddings={t_emb_s:.2f}s"
+        )
 
 
 # Singleton instance
