@@ -151,14 +151,16 @@ def compute_exact_score(query: str, text: str, filename: str) -> float:
                     if sim >= 0.70:
                         best = max(best, round(sim, 3))
             elif len(qw) >= 3 and len(dw) >= 3:
-                # Substring containment
-                if (qw in dw and len(dw) - len(qw) <= 5) or (dw in qw and len(qw) - len(dw) <= 3):
+                # Prefix/compound match only: avoid short doc words like "app" matching "happy"
+                if (len(qw) >= 4 and qw in dw and len(dw) - len(qw) <= 5) or (
+                    len(dw) >= 5 and dw in qw and len(qw) - len(dw) <= 4
+                ):
                     best = max(best, 0.90)
                     if best >= 0.95:
                         break
                 # Architecture 2: FastText-style Subword Character N-Gram Match
                 subword_sim = compute_subword_ngram_similarity(qw, dw)
-                if subword_sim >= 0.75:
+                if subword_sim >= 0.78:
                     best = max(best, round(subword_sim, 3))
                     if best >= 0.95:
                         break
@@ -166,7 +168,7 @@ def compute_exact_score(query: str, text: str, filename: str) -> float:
                 # Paper 2 Cross-Modal Normalized Levenshtein & OCR Glyph Confusion Similarity
                 from app.search.research_algorithms import compute_paper2_ocr_similarity
                 p2_sim = compute_paper2_ocr_similarity(qw, dw)
-                min_p2 = 0.60 if len(qw) >= 5 else 0.70
+                min_p2 = 0.65 if len(qw) >= 5 else 0.75
                 if p2_sim >= min_p2:
                     best = max(best, round(p2_sim, 3))
                     if best >= 0.95:
@@ -179,7 +181,7 @@ def compute_exact_score(query: str, text: str, filename: str) -> float:
 
 
 
-def exact_search(query: str, min_score: float = 0.65, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+def exact_search(query: str, min_score: float = 0.70, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
     """Executes exact lexical search scoped cleanly to user_id when provided."""
     import json
     cleaned = query.strip()
