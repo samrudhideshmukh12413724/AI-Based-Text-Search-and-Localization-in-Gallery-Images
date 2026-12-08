@@ -4,9 +4,11 @@ Directly implements research methodology from:
 - Paper 14: An Empirical Study on Geo-Localization Without Reference Database
 """
 
+import json
 import math
 from typing import Dict, Any, List, Optional, Tuple
 from app import database
+from app.highlighting import build_highlight_payload
 
 
 # Known reference coordinates for major Indian metropolitan & educational hubs
@@ -91,16 +93,55 @@ def search_by_geographic_location(
         if doc_lat is not None and doc_lon is not None:
             dist = haversine_distance_km(center_lat, center_lon, float(doc_lat), float(doc_lon))
             if dist <= radius_km:
+                raw_text = img.get("extracted_text") or ""
+                img_w = int(img.get("image_width") or meta.get("image_width") or 0)
+                img_h = int(img.get("image_height") or meta.get("image_height") or 0)
+                word_boxes = []
+                raw_boxes = img.get("ocr_boxes_json")
+                if isinstance(raw_boxes, str) and raw_boxes.strip():
+                    try:
+                        word_boxes = json.loads(raw_boxes)
+                    except Exception:
+                        word_boxes = []
+                elif isinstance(raw_boxes, list):
+                    word_boxes = raw_boxes
+
+                highlight_query = (target_city or doc_city or "").strip()
+                text_boxes: List[Dict[str, Any]] = []
+                if highlight_query and word_boxes:
+                    try:
+                        h_data = build_highlight_payload(
+                            highlight_query,
+                            raw_text,
+                            search_type="keyword",
+                            word_boxes=word_boxes,
+                            image_width=img_w,
+                            image_height=img_h,
+                        )
+                        text_boxes = h_data.get("text_bounding_boxes", []) or []
+                    except Exception:
+                        text_boxes = []
+
                 geo_results.append({
                     "id": doc_id,
                     "image_name": img["image_name"],
                     "image_url": f"/uploads/{img['image_name']}",
+                    "matched_text": raw_text,
+                    "image_width": img_w,
+                    "image_height": img_h,
                     "distance_km": dist,
                     "city": doc_city.title() if doc_city else "Coordinates Match",
                     "latitude": doc_lat,
                     "longitude": doc_lon,
                     "location_source": location_source or "unknown",
                     "date": meta.get("primary_date") or meta.get("file_modified_at"),
+                    "has_visual_objects": len(text_boxes) > 0,
+                    "visual_objects": text_boxes,
+                    "visual_summary": (
+                        f"Matched location '{doc_city.title()}'"
+                        if doc_city
+                        else "GPS coordinates match"
+                    ),
                 })
 
     geo_results.sort(key=lambda x: x["distance_km"])
