@@ -1613,7 +1613,7 @@ def search_images(
         or (len(clean_q_raw) <= 3 and not clean_q_raw.isalpha())
         or has_mixed_alnum_token
     )
-    v_thresh = DEFAULT_VISUAL_THRESHOLD
+    v_thresh = 0.245
     scoped_docs_for_ood = database.list_images(user_id=scoped_user_id)
     is_gibberish_q = has_ungrounded_gibberish(body.query, scoped_docs_for_ood)
 
@@ -1888,7 +1888,7 @@ def search_images(
             v_raw = visual_candidates[img_id]["score"]
             if is_numeric_query and v_raw < 0.300:
                 continue
-            min_cutoff = 0.325 if text_candidates else DEFAULT_VISUAL_THRESHOLD
+            min_cutoff = 0.245
             if v_raw < min_cutoff:
                 continue
             v_norm = round(_norm_vis_score(v_raw), 3)
