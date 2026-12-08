@@ -95,10 +95,21 @@ class _DocumentDetailScreenState extends State<DocumentDetailScreen> {
   List<VisualObject> get _currentVisualObjects {
     final objects = _latestDocument?['visual_objects'];
     if (objects is List) {
-      return objects
+      final refreshed = objects
           .whereType<Map<String, dynamic>>()
           .map(VisualObject.fromJson)
           .toList();
+      final preserved = widget.visualObjects.where(
+        (existing) => !refreshed.any(
+          (item) =>
+              item.label == existing.label &&
+              item.x == existing.x &&
+              item.y == existing.y &&
+              item.width == existing.width &&
+              item.height == existing.height,
+        ),
+      );
+      return [...preserved, ...refreshed];
     }
     return widget.visualObjects;
   }

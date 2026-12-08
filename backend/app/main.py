@@ -522,8 +522,8 @@ def get_app_version():
             }
 
     stat = apk_path.stat()
-    version_name = "1.0.6"
-    version_code = 6
+    version_name = "1.0.7"
+    version_code = 7
     meta_file = apk_path.with_name("app_version.json")
     if meta_file.is_file():
         try:
@@ -2210,7 +2210,7 @@ def search_visual_region(
             v_matches = v_engine.search(
                 body.query,
                 top_k=25,
-                threshold=DEFAULT_VISUAL_THRESHOLD,
+                threshold=0.245,
                 user_id=scoped_user_id,
             )
         except Exception as exc:
@@ -3027,10 +3027,10 @@ def crowd_search_endpoint(
 async def face_search_endpoint(
     file: Optional[UploadFile] = File(None),
     source_image_id: Optional[int] = Form(None),
-    min_similarity: float = Form(0.58),
+    min_similarity: float = Form(0.36),
     current_user: dict = Depends(auth.get_current_user),
 ):
-    """Detects frontal faces via OpenCV Haar cascade and matches face crops via CLIP ViT-B/32."""
+    """Detects faces via YuNet ONNX and matches biometric face embeddings via SFace ONNX (with CLIP fallback)."""
     from app.crowd_face import search_similar_faces
 
     scoped_user_id = None if current_user.get("is_admin", False) else current_user.get("id")

@@ -8,13 +8,27 @@ from typing import List
 import re
 
 
+_QUERY_TYPO_MAP = {
+    "scenary": "scenery",
+    "sceneries": "scenery",
+    "signaure": "signature",
+    "signatre": "signature",
+    "bussiness": "business",
+    "reciept": "receipt",
+    "invocie": "invoice",
+    "adhar": "aadhaar",
+    "aadhar": "aadhaar",
+}
+
+
 def sanitize_query(query: str) -> str:
     """Deterministically sanitizes, trims, and normalizes user query string."""
     if not query:
         return ""
     # Normalize multiple whitespaces into a single space, strip, and lowercase
     cleaned = re.sub(r"\s+", " ", query.strip()).lower()
-    return cleaned
+    words = [_QUERY_TYPO_MAP.get(word, word) for word in cleaned.split(" ")]
+    return " ".join(words)
 
 
 def build_prompt_ensemble(query: str) -> List[str]:
