@@ -1,3 +1,4 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import '../models/search_result.dart';
 import '../services/api_service.dart';
@@ -50,7 +51,7 @@ class _SearchTabState extends State<SearchTab> {
 
   Future<void> _performSearch(String query) async {
     final cleanQuery = query.trim();
-    if (cleanQuery.isEmpty) return;
+    if (cleanQuery.isEmpty && _activeFilter != 'Crowd') return;
 
     setState(() {
       _loading = true;
@@ -64,7 +65,15 @@ class _SearchTabState extends State<SearchTab> {
           ? await _api.searchVisualRegions(cleanQuery)
           : _activeFilter == 'QR & Barcode'
               ? await _api.searchQrPayloads(cleanQuery)
-              : await _api.search(cleanQuery);
+              : _activeFilter == 'Person'
+                  ? await _api.searchPerson(cleanQuery)
+                  : _activeFilter == 'Location'
+                      ? await _api.searchGeo(cleanQuery)
+                      : _activeFilter == 'Crowd'
+                          ? await _api.searchCrowd(
+                              minPeople: int.tryParse(cleanQuery) ?? 2,
+                            )
+                          : await _api.search(cleanQuery);
       if (mounted) {
         setState(() {
           _allResults = res.results;
@@ -136,6 +145,48 @@ class _SearchTabState extends State<SearchTab> {
           .toList();
     }
     return _allResults;
+  }
+
+  Future<void> _pickAndSearchFace() async {
+    try {
+      final picked = await FilePicker.pickFiles(
+        type: FileType.image,
+        withData: true,
+      );
+      if (picked == null || picked.files.isEmpty) return;
+      final file = picked.files.first;
+      final bytes = file.bytes;
+      if (bytes == null || bytes.isEmpty) return;
+
+      setState(() {
+        _activeFilter = 'Face Match';
+        _loading = true;
+        _errorMessage = null;
+        _isConnectionError = false;
+        _isServerError = false;
+      });
+      final res = await _api.searchFaceByBytes(bytes, file.name);
+      if (mounted) {
+        setState(() {
+          _allResults = res.results;
+          if (_allResults.isEmpty) {
+            _errorMessage = res.message.isNotEmpty
+                ? res.message
+                : 'No matching faces found in your gallery.';
+          }
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isServerError = true;
+          _errorMessage = ApiService.cleanErrorMessage(e);
+          _allResults = [];
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
   }
 
   String _formatFileSize(int bytes) {
@@ -264,6 +315,31 @@ class _SearchTabState extends State<SearchTab> {
                         _buildFilterPill('Images'),
                         _buildFilterPill('QR & Barcode'),
                         _buildFilterPill('Visual AI'),
+                        _buildFilterPill('Person'),
+                        _buildFilterPill('Location'),
+                        _buildFilterPill('Crowd'),
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ChoiceChip(
+                            label: const Text('Face Match'),
+                            selected: _activeFilter == 'Face Match',
+                            onSelected: (_) => _pickAndSearchFace(),
+                            selectedColor: AppTheme.primary,
+                            labelStyle: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: _activeFilter == 'Face Match'
+                                  ? Colors.white
+                                  : AppTheme.textSecondary,
+                            ),
+                            backgroundColor: const Color(0xFFF1F5F9),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(20),
+                              side: BorderSide.none,
+                            ),
+                            showCheckmark: false,
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -402,10 +478,13 @@ class _SearchTabState extends State<SearchTab> {
         onTap: () {
           final shouldSearch = title == 'Visual AI' ||
               title == 'QR & Barcode' ||
+              title == 'Person' ||
+              title == 'Location' ||
+              title == 'Crowd' ||
               _activeFilter == 'QR & Barcode';
           setState(() => _activeFilter = title);
           final q = _searchController.text.trim();
-          if (shouldSearch && q.isNotEmpty) {
+          if (title == 'Crowd' || (shouldSearch && q.isNotEmpty)) {
             _performSearch(q);
           }
         },

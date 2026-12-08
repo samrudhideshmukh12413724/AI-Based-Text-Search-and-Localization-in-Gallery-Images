@@ -522,8 +522,8 @@ def get_app_version():
             }
 
     stat = apk_path.stat()
-    version_name = "1.0.5"
-    version_code = 5
+    version_name = "1.0.6"
+    version_code = 6
     meta_file = apk_path.with_name("app_version.json")
     if meta_file.is_file():
         try:
@@ -2997,6 +2997,47 @@ def geo_search_endpoint(
         target_lon=body.longitude,
         radius_km=body.radius_km,
         user_id=scoped_user_id,
+    )
+
+
+class CrowdSearchRequest(BaseModel):
+    min_people: int = 2
+    limit: int = 25
+
+
+@app.post("/search/crowd")
+def crowd_search_endpoint(
+    body: CrowdSearchRequest,
+    current_user: dict = Depends(auth.get_current_user),
+):
+    """Detects and counts people/faces in gallery images using OpenCV HOG + Haar cascade."""
+    from app.crowd_face import search_crowd_images
+
+    scoped_user_id = None if current_user.get("is_admin", False) else current_user.get("id")
+    return search_crowd_images(
+        user_id=scoped_user_id,
+        min_people=max(1, body.min_people),
+        limit=min(50, max(1, body.limit)),
+    )
+
+
+@app.post("/search/face")
+async def face_search_endpoint(
+    file: Optional[UploadFile] = File(None),
+    source_image_id: Optional[int] = Form(None),
+    min_similarity: float = Form(0.68),
+    current_user: dict = Depends(auth.get_current_user),
+):
+    """Detects frontal faces via OpenCV Haar cascade and matches face crops via CLIP ViT-B/32."""
+    from app.crowd_face import search_face_matches
+
+    scoped_user_id = None if current_user.get("is_admin", False) else current_user.get("id")
+    ref_bytes = await file.read() if file is not None else None
+    return search_face_matches(
+        ref_bytes=ref_bytes,
+        source_image_id=source_image_id,
+        user_id=scoped_user_id,
+        min_similarity=min_similarity,
     )
 
 

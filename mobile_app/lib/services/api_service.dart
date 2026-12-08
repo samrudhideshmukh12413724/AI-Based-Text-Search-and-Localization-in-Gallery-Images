@@ -1067,9 +1067,88 @@ class ApiService {
     }
   }
 
+  Future<SearchResponse> searchPerson(String query) {
+    return _postSearchEndpoint('/search/person', query, label: 'Person search');
+  }
+
+  Future<SearchResponse> searchGeo(String city) {
+    return _postJsonSearchEndpoint(
+      '/search/geo',
+      {'city': city},
+      label: 'Location search',
+    );
+  }
+
+  Future<SearchResponse> searchCrowd({int minPeople = 2}) {
+    return _postJsonSearchEndpoint(
+      '/search/crowd',
+      {'min_people': minPeople},
+      label: 'Crowd search',
+    );
+  }
+
+  Future<SearchResponse> searchFaceByBytes(
+    Uint8List bytes,
+    String fileName,
+  ) async {
+    final client = _client;
+    try {
+      final uri = Uri.parse('$_activeBaseUrl/search/face');
+      final req = http.MultipartRequest('POST', uri);
+      req.headers['X-Guest-Session-ID'] = syncGuestSessionId;
+      if (authToken != null && authToken!.isNotEmpty) {
+        req.headers['Authorization'] = 'Bearer $authToken';
+      }
+      req.files.add(
+        http.MultipartFile.fromBytes('file', bytes, filename: fileName),
+      );
+      final streamed = await client.send(req).timeout(const Duration(seconds: 60));
+      final response = await http.Response.fromStream(streamed);
+      if (response.statusCode == 401) {
+        await clearInvalidSession();
+        throw const AuthExpiredException();
+      }
+      final body = _safeJsonDecode(response, 'Face search');
+      if (response.statusCode >= 400) {
+        final detail = body is Map && body.containsKey('detail')
+            ? body['detail'].toString()
+            : 'Face search failed (HTTP ${response.statusCode}).';
+        throw ApiException(detail, statusCode: response.statusCode);
+      }
+      if (body is! Map<String, dynamic>) {
+        throw const BackendConnectionException(
+            'Unexpected face search response format from server.');
+      }
+      lastConnectionOk = true;
+      lastConnectionError = null;
+      return SearchResponse.fromJson(body, _activeBaseUrl);
+    } on TimeoutException catch (e) {
+      lastConnectionOk = false;
+      final msg = cleanErrorMessage(e);
+      lastConnectionError = msg;
+      throw BackendConnectionException(msg, isTimeout: true);
+    } catch (e) {
+      if (e is ApiException) rethrow;
+      lastConnectionOk = false;
+      final msg = _formatErrorMessage(e, 'Face search could not connect to server.');
+      lastConnectionError = msg;
+      throw BackendConnectionException(msg);
+    } finally {
+      _closeClient(client);
+    }
+  }
+
   Future<SearchResponse> _postSearchEndpoint(
     String path,
     String query, {
+    required String label,
+  }) {
+    return _postJsonSearchEndpoint(path, {'query': query}, label: label);
+  }
+
+  Future<SearchResponse> _postJsonSearchEndpoint(
+    String path,
+    Map<String, dynamic> payload, {
     required String label,
   }) async {
     final client = _client;
@@ -1078,7 +1157,7 @@ class ApiService {
           .post(
             Uri.parse('$_activeBaseUrl$path'),
             headers: authHeaders,
-            body: jsonEncode({'query': query}),
+            body: jsonEncode(payload),
           )
           .timeout(const Duration(seconds: 60));
 
