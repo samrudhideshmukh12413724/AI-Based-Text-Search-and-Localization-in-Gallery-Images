@@ -131,7 +131,7 @@ def detect_people_and_faces(image_path: Path) -> Dict[str, Any]:
             gray = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)
             gray = cv2.equalizeHist(gray)
             faces = cascade.detectMultiScale(
-                gray, scaleFactor=1.12, minNeighbors=5, minSize=(28, 28)
+                gray, scaleFactor=1.08, minNeighbors=3, minSize=(20, 20)
             )
             for (fx, fy, fw, fh) in faces:
                 face_boxes.append({
@@ -140,6 +140,27 @@ def detect_people_and_faces(image_path: Path) -> Dict[str, Any]:
                     "width": round(fw / ww, 4),
                     "height": round(fh / wh, 4),
                 })
+
+            # Also check profile faces and deduplicate overlapping boxes
+            prof_xml = os.path.join(cv2.data.haarcascades, "haarcascade_profileface.xml")
+            if os.path.isfile(prof_xml) and hasattr(cv2, "CascadeClassifier"):
+                p_cas = cv2.CascadeClassifier(prof_xml)
+                p_faces = p_cas.detectMultiScale(gray, scaleFactor=1.08, minNeighbors=3, minSize=(20, 20))
+                for (fx, fy, fw, fh) in p_faces:
+                    cand = {
+                        "x": round(fx / ww, 4),
+                        "y": round(fy / wh, 4),
+                        "width": round(fw / ww, 4),
+                        "height": round(fh / wh, 4),
+                    }
+                    overlaps = any(
+                        max(0.0, min(cand["x"] + cand["width"], b["x"] + b["width"]) - max(cand["x"], b["x"]))
+                        * max(0.0, min(cand["y"] + cand["height"], b["y"] + b["height"]) - max(cand["y"], b["y"]))
+                        > 0.30 * min(cand["width"] * cand["height"], b["width"] * b["height"])
+                        for b in face_boxes
+                    )
+                    if not overlaps:
+                        face_boxes.append(cand)
         except Exception:
             pass
 
@@ -253,7 +274,7 @@ def search_similar_faces(
     ref_bytes: Optional[bytes] = None,
     source_image_id: Optional[int] = None,
     user_id: Optional[int] = None,
-    min_similarity: float = 0.68,
+    min_similarity: float = 0.58,
     limit: int = 20,
 ) -> Dict[str, Any]:
     """Detects a face in the reference image and finds similar face crops across tenant images."""

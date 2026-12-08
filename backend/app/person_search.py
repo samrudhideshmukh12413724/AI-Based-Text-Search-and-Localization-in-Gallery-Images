@@ -530,6 +530,21 @@ class PersonSearchEngine:
         clip = self._get_clip()
         q_emb = clip.encode_query(query)  # (1, 512)
 
+        # Fast pre-filtering via indexed CLIP FAISS regions on large galleries to avoid >60s CPU timeouts
+        if len(images) > 25:
+            try:
+                fast_hits = clip.search(query=query, top_k=20, threshold=0.22, user_id=user_id)
+                fast_ids = [h["id"] for h in fast_hits if "id" in h]
+                if fast_ids:
+                    id_order = {iid: idx for idx, iid in enumerate(fast_ids)}
+                    filtered = [im for im in images if im["id"] in id_order]
+                    filtered.sort(key=lambda im: id_order[im["id"]])
+                    images = filtered
+                else:
+                    images = images[:20]
+            except Exception:
+                images = images[:20]
+
         matched_results = []
 
         for img in images:
@@ -641,6 +656,23 @@ class PersonSearchEngine:
                 })
 
         matched_results.sort(key=lambda x: x["similarity_score"], reverse=True)
+
+        # Fallback to indexed CLIP person/clothing regions if strict skin-box detector found 0 matches
+        if not matched_results:
+            try:
+                vis_hits = clip.search(query=query, top_k=max_results, threshold=0.28, user_id=user_id)
+                for vh in vis_hits:
+                    matched_results.append({
+                        "id": vh["id"],
+                        "image_name": vh["image_name"],
+                        "image_url": f"/uploads/{vh['image_name']}",
+                        "similarity_score": round(float(vh.get("similarity_score", 0.3)), 4),
+                        "match_type": "person_search_clip",
+                        "person_data": vh.get("best_region", {}),
+                        "match_reason": f"Matched person/clothing appearance via CLIP ({vh.get('similarity_score', 0.3):.2f})",
+                    })
+            except Exception:
+                pass
 
         return {
             "query": query,

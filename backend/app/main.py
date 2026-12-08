@@ -1888,10 +1888,12 @@ def search_images(
             v_raw = visual_candidates[img_id]["score"]
             if is_numeric_query and v_raw < 0.300:
                 continue
-            min_cutoff = DEFAULT_VISUAL_THRESHOLD
+            min_cutoff = 0.325 if text_candidates else DEFAULT_VISUAL_THRESHOLD
             if v_raw < min_cutoff:
                 continue
             v_norm = round(_norm_vis_score(v_raw), 3)
+            if text_candidates:
+                v_norm = min(0.65, v_norm)
             best_reg = visual_candidates[img_id]["best_region"]
             visual_objects = [{
                 "type": best_reg.get("source", "visual_region"),
@@ -3025,15 +3027,15 @@ def crowd_search_endpoint(
 async def face_search_endpoint(
     file: Optional[UploadFile] = File(None),
     source_image_id: Optional[int] = Form(None),
-    min_similarity: float = Form(0.68),
+    min_similarity: float = Form(0.58),
     current_user: dict = Depends(auth.get_current_user),
 ):
     """Detects frontal faces via OpenCV Haar cascade and matches face crops via CLIP ViT-B/32."""
-    from app.crowd_face import search_face_matches
+    from app.crowd_face import search_similar_faces
 
     scoped_user_id = None if current_user.get("is_admin", False) else current_user.get("id")
     ref_bytes = await file.read() if file is not None else None
-    return search_face_matches(
+    return search_similar_faces(
         ref_bytes=ref_bytes,
         source_image_id=source_image_id,
         user_id=scoped_user_id,
