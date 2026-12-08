@@ -68,7 +68,69 @@ class SyncWorkerManager:
         self._total_completed: int = 0
         self._total_failed: int = 0
         self._active_jobs: Dict[int, str] = {}  # image_id -> safe_name
+        self._stage2_queue: queue.Queue = queue.Queue()
+        self._stage2_thread: Optional[threading.Thread] = None
         self._ensure_workers_started()
+
+    def _ensure_stage2_worker_started(self):
+        if self._stage2_thread is None or not self._stage2_thread.is_alive():
+            self._stage2_thread = threading.Thread(
+                target=self._stage2_loop,
+                name="DocuLens-Stage2Worker",
+                daemon=True,
+            )
+            self._stage2_thread.start()
+
+    def _stage2_loop(self):
+        while True:
+            task = self._stage2_queue.get()
+            try:
+                fn, args = task
+                fn(*args)
+            except Exception as exc:
+                print(f"[SyncWorker Stage2 Loop Error] {exc}")
+            finally:
+                self._stage2_queue.task_done()
+
+    def recover_pending_jobs(self) -> int:
+        """Re-enqueues any images left in 'queued' or 'indexing' state after a server restart."""
+        recovered = 0
+        try:
+            with database.get_conn() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT id, image_path, image_name, user_id
+                    FROM images
+                    WHERE indexing_status IN ('queued', 'indexing')
+                       OR extracted_text = '(indexing in background...)'
+                    ORDER BY id DESC
+                    """
+                ).fetchall()
+                if rows:
+                    conn.execute(
+                        """
+                        UPDATE images
+                        SET indexing_status = 'queued'
+                        WHERE indexing_status = 'indexing'
+                           OR extracted_text = '(indexing in background...)'
+                        """
+                    )
+            for row in rows:
+                img_id = row["id"]
+                p = Path(row["image_path"])
+                if p.is_file():
+                    self.enqueue(
+                        image_id=img_id,
+                        dest_path=p,
+                        safe_name=row["image_name"],
+                        user_id=row["user_id"] or 1,
+                    )
+                    recovered += 1
+            if recovered:
+                print(f"[SyncWorker Recovery] Re-queued {recovered} pending images from SQLite.")
+        except Exception as exc:
+            print(f"[SyncWorker Recovery Error] {exc}")
+        return recovered
 
     def _ensure_workers_started(self):
         with self._lock:
@@ -345,11 +407,25 @@ class SyncWorkerManager:
         if os.getenv("SYNC_STAGE2_INLINE", "0") == "1":
             _run_stage2(job.image_id, job.safe_name, dest_path, qr_summary, stego_text)
         else:
-            threading.Thread(
-                target=_run_stage2,
-                args=(job.image_id, job.safe_name, dest_path, qr_summary, stego_text),
-                daemon=True,
-            ).start()
+            self._ensure_stage2_worker_started()
+            self._stage2_queue.put((_run_stage2, (job.image_id, job.safe_name, dest_path, qr_summary, stego_text)))
+
+
+def _detect_worker_count() -> int:
+    env_w = os.getenv("DOCULENS_SYNC_WORKERS")
+    if env_w and env_w.isdigit():
+        return max(1, int(env_w))
+    try:
+        meminfo = Path("/proc/meminfo")
+        if meminfo.is_file():
+            for ln in meminfo.read_text().splitlines():
+                if ln.startswith("MemTotal:"):
+                    kb = int(ln.split()[1])
+                    if kb < 2_500_000:  # < 2.5 GB RAM -> 1 worker to prevent swap thrashing
+                        return 1
+    except Exception:
+        pass
+    return 2
 
 
 # Singleton instance
@@ -359,5 +435,10 @@ _sync_worker: Optional[SyncWorkerManager] = None
 def get_sync_worker() -> SyncWorkerManager:
     global _sync_worker
     if _sync_worker is None:
-        _sync_worker = SyncWorkerManager(num_workers=2)
+        _sync_worker = SyncWorkerManager(num_workers=_detect_worker_count())
+        threading.Thread(
+            target=_sync_worker.recover_pending_jobs,
+            name="DocuLens-SyncRecovery",
+            daemon=True,
+        ).start()
     return _sync_worker

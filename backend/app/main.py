@@ -287,6 +287,7 @@ def get_image_metadata(
 @app.on_event("startup")
 def on_startup() -> None:
     database.init_db()
+    get_sync_worker()
     # On low-memory EC2 instances (e.g., t2.micro/t3.micro 1GB RAM), pre-warming
     # CLIP + SentenceTransformer synchronously blocks port 8000 for 40-60s and can
     # trigger OOM kills. Lazy-load on demand unless DOCULENS_PREWARM_MODELS=1.
