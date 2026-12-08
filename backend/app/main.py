@@ -1765,7 +1765,7 @@ def search_images(
         if not db_row:
             continue
         # Exclude incomplete, queuing, or failed documents from search results
-        if db_row.get("indexing_status") and db_row.get("indexing_status") != "completed":
+        if db_row.get("indexing_status") and db_row.get("indexing_status") not in ("completed", "searchable"):
             continue
 
         has_text = img_id in text_candidates

@@ -124,6 +124,7 @@ class SyncWorkerManager:
                         dest_path=p,
                         safe_name=row["image_name"],
                         user_id=row["user_id"] or 1,
+                        priority=5,  # Lower priority than live user uploads (0/1)
                     )
                     recovered += 1
             if recovered:
