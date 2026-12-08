@@ -96,7 +96,7 @@ class SyncWorkerManager:
         """Re-enqueues any images left in 'queued' or 'indexing' state after a server restart."""
         recovered = 0
         try:
-            with database.get_conn() as conn:
+            with database._connect() as conn:
                 rows = conn.execute(
                     """
                     SELECT id, image_path, image_name, user_id
