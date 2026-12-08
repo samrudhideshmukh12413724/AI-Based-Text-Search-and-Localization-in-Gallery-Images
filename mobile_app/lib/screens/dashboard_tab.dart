@@ -9,7 +9,6 @@ import 'document_detail_screen.dart';
 import 'gallery_import_screen.dart';
 import 'sync_folder_screen.dart';
 import 'steganography_lab_screen.dart';
-import 'ai_tools_screen.dart';
 
 class DashboardTab extends StatefulWidget {
   final Function(String query) onSearchRequested;
@@ -498,20 +497,6 @@ class _DashboardTabState extends State<DashboardTab> {
                     Navigator.of(context).push(
                       MaterialPageRoute(
                         builder: (_) => const SteganographyLabScreen(),
-                      ),
-                    );
-                  },
-                  isWide: true,
-                ),
-                const SizedBox(height: 12),
-                _buildQuickActionCard(
-                  icon: Icons.auto_awesome_rounded,
-                  title: 'AI Document Tools',
-                  subtitle: 'Instruction search, change compare, study Q&A & helper',
-                  onTap: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => const AiToolsScreen(),
                       ),
                     );
                   },

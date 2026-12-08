@@ -11,7 +11,6 @@ import '../widgets/bounding_box_painter.dart';
 import '../widgets/exported_pdf_banner.dart';
 import 'auth_screen.dart';
 import 'steganography_lab_screen.dart';
-import 'ai_tools_screen.dart';
 
 class DocumentDetailScreen extends StatefulWidget {
   final int? imageId;
@@ -531,7 +530,7 @@ class _DocumentDetailScreenState extends State<DocumentDetailScreen> {
     final message = failed
         ? 'Indexing failed. OCR text and QR contents may be unavailable.'
         : completedWithoutText
-            ? 'The server marked indexing complete but returned no OCR text.'
+            ? 'No readable text detected in this image yet. Tap Refresh if it just uploaded.'
             : 'OCR and QR contents are still being indexed ($_indexingStatus).';
 
     return Container(
@@ -703,21 +702,6 @@ class _DocumentDetailScreenState extends State<DocumentDetailScreen> {
                 Navigator.of(context).push(
                   MaterialPageRoute(
                     builder: (_) => const SteganographyLabScreen(),
-                  ),
-                );
-              },
-            ),
-            ActionChip(
-              avatar: const Icon(Icons.auto_awesome_outlined,
-                  size: 16, color: AppTheme.primary),
-              label: const Text('AI Tools'),
-              onPressed: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => AiToolsScreen(
-                      initialDocumentId: widget.imageId,
-                      initialDocumentText: _currentExtractedText,
-                    ),
                   ),
                 );
               },

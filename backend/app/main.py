@@ -522,8 +522,8 @@ def get_app_version():
             }
 
     stat = apk_path.stat()
-    version_name = "1.0.4"
-    version_code = 4
+    version_name = "1.0.5"
+    version_code = 5
     meta_file = apk_path.with_name("app_version.json")
     if meta_file.is_file():
         try:
